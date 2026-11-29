@@ -3,3 +3,4 @@
 - Fixed: choosing another audio language in the player menu now changes the sound on every TV: the webOS 4 sets (and videos played by the second engine) kept the original language (#31)
 - New: "Blank screen when idle (OLED)" in the Interface settings can also be set to 30 seconds (#32)
 - New: a colour button can be set to "screen off" (Settings, Remote): it turns the picture black while the video's sound plays on, and any key brings it back (#32)
+- Fixed: the app starts on older TVs and projectors whose system loader crashed it before it could start (seen on webOS 3.7; found and first fixed by chrisbrummel, #33)

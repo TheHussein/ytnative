@@ -11,6 +11,7 @@ mod checks;
 mod crash;
 mod elf;
 mod release;
+mod relocs;
 
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -235,6 +236,14 @@ fn build() -> Result<()> {
         .context("running zig objcopy")?;
     if !st.success() {
         bail!("zig objcopy --strip-all failed");
+    }
+    // Old ARM loaders (webOS 3) read lld's gap between the two relocation tables as relocations
+    // and crash before main: the shipped copy gets them side by side (relocs.rs, PR #33).
+    let shipped = std::fs::read(binary())?;
+    let fixed = relocs::repair(&shipped).context("relocation layout for old loaders")?;
+    if fixed != shipped {
+        std::fs::write(binary(), &fixed)?;
+        println!("relocation tables made adjacent for old ARM loaders (+{} KiB)", (fixed.len() - shipped.len()) / 1024);
     }
     let size = std::fs::metadata(binary())?.len();
     let dbg = std::fs::metadata(debug_binary())?.len();

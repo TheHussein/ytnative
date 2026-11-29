@@ -20,6 +20,17 @@ pub fn cpn() -> String {
     b.iter().map(|x| CPN_ALPHABET[(x & 63) as usize] as char).collect()
 }
 
+/// A player response's playability in one short line ("UNPLAYABLE: The page needs to be
+/// reloaded.") for the log, not the whole error screen.
+fn status_line(pr: &Value) -> String {
+    let ps = &pr["playabilityStatus"];
+    let status = ps["status"].as_str().unwrap_or("no status");
+    match ps["reason"].as_str() {
+        Some(r) if !r.is_empty() => format!("{status}: {r}"),
+        _ => status.to_string(),
+    }
+}
+
 /// Seconds as YouTube prints them in stats URLs ("12.345").
 fn secs(s: f64) -> String {
     let s = format!("{:.3}", s.max(0.0));
@@ -210,8 +221,40 @@ impl Session {
             }),
         )?;
         let version = self.cfg.tv_client_version.clone();
-        Tracking::from_player(video_id, &pr, &version)
-            .with_context(|| format!("no playbackTracking for {video_id}: {}", pr["playabilityStatus"]))
+        if let Some(t) = Tracking::from_player(video_id, &pr, &version) {
+            return Ok(t);
+        }
+        // Some accounts get "The page needs to be reloaded" (UNPLAYABLE, kabuki-reload-high-error)
+        // from this client and so no tracking URLs (#29); the signed-in TV client signed playback
+        // uses (with the player's signatureTimestamp) gives them. URLs from an anonymous client do
+        // not reach the account's history, even pinged with its token.
+        let first = status_line(&pr);
+        self.tracking_signed_tv(video_id).with_context(|| format!("no playbackTracking for {video_id} from the TV client ({first})"))
+    }
+
+    /// The tracking URLs from the `tv_signed_in` client profile (see [`tracking_for`](Self::tracking_for)).
+    pub fn tracking_signed_tv(&mut self, video_id: &str) -> Result<Tracking> {
+        let profile = crate::clients::active(&self.http)
+            .get("tv_signed_in")
+            .or_else(|| crate::clients::builtin().get("tv_signed_in"))
+            .context("no tv_signed_in client profile")?;
+        let sts = self.cfg.player_url.clone().and_then(|u| crate::jsc::Player::load(&self.http, &u).ok()).and_then(|p| p.signature_timestamp);
+        let mut playback = json!({ "html5Preference": "HTML5_PREF_WANTS" });
+        if let Some(sts) = sts {
+            playback["signatureTimestamp"] = json!(sts);
+        }
+        let body = json!({
+            "videoId": video_id,
+            "playbackContext": { "contentPlaybackContext": playback },
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        let bearer = self.bearer()?;
+        let page = self.page_id.clone();
+        let headers: Vec<(&str, &str)> = page.iter().map(|p| ("X-Goog-PageId", p.as_str())).collect();
+        let pr = self.api().call_with(crate::innertube::Client::Profile(profile), "player", body, bearer.as_deref(), &headers)?;
+        Tracking::from_player(video_id, &pr, &profile.version(&self.cfg))
+            .with_context(|| format!("none from the signed-in TV client either ({})", status_line(&pr)))
     }
 
     /// GETs a stats URL with the session's auth.
@@ -392,6 +435,43 @@ mod tests {
 
     /// Watches the first seconds of a public test video on the real account, checks it shows up in
     /// watch history, then removes exactly that entry again ("Remove from watch history").
+    /// The fallback client's URLs reach the account's history too (#29).
+    #[test]
+    #[ignore]
+    fn live_history_from_the_signed_in_tv_client() {
+        use crate::actions::{menu_map, MenuKind};
+        const VID: &str = "jNQXAC9IVRw";
+        crate::accounts::live_data_dir();
+        let mut s = Session::new().unwrap();
+        let hist = |s: &mut Session| s.raw("browse", json!({ "browseId": "FEhistory" })).unwrap();
+        if menu_map(&hist(&mut s)).contains_key(VID) {
+            eprintln!("skipping: test video already in watch history");
+            return;
+        }
+        let mut t = s.tracking_signed_tv(VID).unwrap();
+        s.report_start(&mut t, 0.0).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        s.report_progress(&mut t, 3.0, true).unwrap();
+        s.report_end(&mut t, 5.0).unwrap();
+        let mut token = None;
+        for _ in 0..10 {
+            if let Some(acts) = menu_map(&hist(&mut s)).get(VID) {
+                token = acts.iter().find(|a| a.kind == MenuKind::RemoveFromHistory).and_then(|a| a.token().map(str::to_string));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+        let token = token.expect("video did not appear in watch history");
+        s.feedback(&[&token]).unwrap();
+    }
+
+    #[test]
+    fn the_status_line_is_short() {
+        let pr = json!({ "playabilityStatus": { "status": "UNPLAYABLE", "reason": "The page needs to be reloaded.", "errorScreen": { "big": "x" } } });
+        assert_eq!(status_line(&pr), "UNPLAYABLE: The page needs to be reloaded.");
+        assert_eq!(status_line(&json!({})), "no status");
+    }
+
     #[test]
     #[ignore]
     fn live_history_cycle() {
@@ -443,3 +523,4 @@ mod tests {
         }
     }
 }
+

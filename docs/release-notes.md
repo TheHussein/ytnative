@@ -5,3 +5,4 @@
 - New: a colour button can be set to "screen off" (Settings, Remote): it turns the picture black while the video's sound plays on, and any key brings it back (#32)
 - Fixed: the app starts on older TVs and projectors whose system loader crashed it before it could start (seen on webOS 3.7; found and first fixed by chrisbrummel, #33)
 - Fixed: on rooted 2019 Realtek TVs (UM7100, UM7400, UM7600...) where rebuilding the sandbox did not add /dev/rtkmem, ytnative now adds the device itself, so videos play without a manual fix (#8)
+- Fixed: videos you watch go to your YouTube watch history again for accounts where YouTube refused the TV client's history request ("The page needs to be reloaded") (#29)

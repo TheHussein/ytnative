@@ -522,6 +522,9 @@ pub struct AppRig {
     audio_only_video: Option<String>,
     /// The app is in front and its screen is not blanked (set by the frame loop each frame).
     pub screen_shown: bool,
+    /// A colour button set to "screen off" was pressed: the frame loop blanks the screen until
+    /// the next key, a video playing on with its sound (#32).
+    pub screen_off: bool,
     /// The live chat panel that started the polling (its answers go to it).
     live_chat_from: Option<MachineId>,
     /// The screen that last set the play queue or started a video (the queue's loads answer it).
@@ -601,6 +604,7 @@ impl AppRig {
             audio_only_pick: None,
             audio_only_video: None,
             screen_shown: true,
+            screen_off: false,
             live_chat_from: None,
             queue_from: None,
             queue_panel_for: String::new(),
@@ -1667,8 +1671,8 @@ impl AppRig {
 
     /// None: the idle blank is off.
     pub fn idle_blank_ms(&self) -> Option<u32> {
-        let m = self.store.settings.idle_blank_mins;
-        (m > 0).then(|| m * 60_000)
+        let secs = self.store.settings.idle_blank_secs;
+        (secs > 0).then(|| secs.saturating_mul(1000))
     }
 
     pub fn playing(&self) -> bool {

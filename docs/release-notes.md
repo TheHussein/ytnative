@@ -1,3 +1,5 @@
 - Changed: in the SmartTube-style player the seek bar is a stop of its own between the two rows of buttons, as in SmartTube: Down from the upper row and Up from the lower one reach it (Up on the bar still hides the controls, so Up shows them and Up again hides them), it is thicker with a white knob while it has the focus (thin, with a small white dot, otherwise), a held Left or Right seeks faster every second, and while seeking only the bar, the times and the preview show. Up from the upper row hides the controls (#30)
 - Fixed: the seek bar's knob no longer jumps a little back or forth when a seek ends: it stays on the target until the video gets there
 - Fixed: choosing another audio language in the player menu now changes the sound on every TV: the webOS 4 sets (and videos played by the second engine) kept the original language (#31)
+- New: "Blank screen when idle (OLED)" in the Interface settings can also be set to 30 seconds (#32)
+- New: a colour button can be set to "screen off" (Settings, Remote): it turns the picture black while the video's sound plays on, and any key brings it back (#32)

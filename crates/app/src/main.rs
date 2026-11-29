@@ -380,6 +380,9 @@ fn main() {
         // input unless a video is playing. Any key wakes it and is swallowed.
         let mut last_input = sdl::SDL_GetTicks();
         let mut blanked = false;
+        // Blanked by a colour button set to "screen off": stays black while a video plays (the
+        // sound goes on) until the next key (#32).
+        let mut screen_off = false;
         let mut kb_since = 0u32;
         let mut foreground = true;
         // A key or a return to the foreground since the TV took the decoder back.
@@ -388,6 +391,8 @@ fn main() {
         let mut plane_booted = false;
         while running {
             let now = sdl::SDL_GetTicks();
+            // A colour button pressed while the screen is blanked: it only wakes the screen.
+            let mut wake = false;
             let dt = if prev == 0 { 0.016 } else { ((now - prev) as f32 / 1000.0).min(0.05) };
             prev = now;
             let tick = Tick { ms: now, dt_us: (dt * 1e6) as u32 };
@@ -509,7 +514,11 @@ fn main() {
                             let act = rig.store.settings.color_keys[i].clone();
                             if act != "none" {
                                 if state & 0xff != 0 && state & 0x100 == 0 {
-                                    color_key(&act, &mut rig, &mut d);
+                                    if blanked {
+                                        wake = true; // the waking key does nothing else
+                                    } else {
+                                        color_key(&act, &mut rig, &mut d);
+                                    }
                                 }
                                 continue;
                             }
@@ -551,7 +560,11 @@ fn main() {
                             let act = rig.store.settings.color_keys[i].clone();
                             if act != "none" {
                                 if edge == plx_machine::machine::Edge::Down {
-                                    color_key(&act, &mut rig, &mut d);
+                                    if blanked {
+                                        wake = true;
+                                    } else {
+                                        color_key(&act, &mut rig, &mut d);
+                                    }
                                 }
                                 continue;
                             }
@@ -567,7 +580,7 @@ fn main() {
                 }
             }
 
-            if !inputs.is_empty() {
+            if !inputs.is_empty() || wake {
                 last_input = now;
                 rig.last_key_ms = now;
                 if std::env::var_os("YTNATIVE_FRAME_DEBUG").is_some() {
@@ -575,6 +588,7 @@ fn main() {
                 }
                 if blanked {
                     blanked = false;
+                    screen_off = false;
                     inputs.clear(); // the waking key does nothing else
                     plx_machine::idle::invalidate();
                     log("idle: wake");
@@ -710,18 +724,21 @@ fn main() {
                     None => {}
                 }
             }
-            // OLED protection: after the idle time without input (Settings: idle_blank_mins, off by default) and
+            // OLED protection: after the idle time without input (Settings: idle_blank_secs, off by default) and
             // with no video playing, the screen goes black; any input, a phone's command or a
             // video starting brings it back (the waking key itself does nothing else, see above).
             let idle_for = now.wrapping_sub(last_input);
             let blank_after = rig.idle_blank_ms();
-            if blanked && blank_after.is_none_or(|ms| idle_for < ms) {
+            if std::mem::take(&mut rig.screen_off) && !blanked {
+                screen_off = true;
+            }
+            if blanked && !screen_off && blank_after.is_none_or(|ms| idle_for < ms) {
                 blanked = false;
                 plx_machine::idle::invalidate();
                 log("idle: wake");
-            } else if !blanked && foreground && blank_after.is_some_and(|ms| idle_for >= ms) {
+            } else if !blanked && foreground && (screen_off || blank_after.is_some_and(|ms| idle_for >= ms)) {
                 blanked = true;
-                log("idle: blank");
+                log(if screen_off { "idle: screen off" } else { "idle: blank" });
                 // One opaque black frame over everything, the video plane included (a paused
                 // picture must not stay lit either); nothing is presented while blanked.
                 let (x, y, w, h) = plx_base::surface::viewport();
@@ -1048,6 +1065,7 @@ fn color_key(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>) {
                 d.request(MachineId::Nav, NavOp::Push(YtArg::Info));
             }
         }
+        "screen off" => rig.screen_off = true,
         _ => {}
     }
 }

@@ -495,9 +495,9 @@ pub struct Settings {
     /// Channels / playlists pinned to the sidebar: (title, browse id, params).
     pub pinned: Vec<(String, String, Option<String>)>,
     pub boot_section: String,
-    /// OLED protection: blank the screen after this many minutes without input while no video
-    /// plays (0 = never; the TV's own screensaver still runs).
-    pub idle_blank_mins: u32,
+    /// OLED protection: blank the screen after this many seconds without input while no video
+    /// plays (0 = never; the TV's own screensaver still runs). Saved in minutes before (#32).
+    pub idle_blank_secs: u32,
     pub time_24h: bool,
     /// "red" | "blue" | "green" | "purple" | "orange".
     pub accent: String,
@@ -667,7 +667,7 @@ impl Default for Settings {
                 .map(|s| s.key().to_string())
                 .collect(),
             boot_section: "home".into(),
-            idle_blank_mins: 0,
+            idle_blank_secs: 0,
             time_24h: true,
             accent: "red".into(),
             ui_language: "system".into(),
@@ -744,6 +744,12 @@ impl Settings {
     /// Carries older single options over to the ones that replaced them.
     fn migrate(&mut self, v: &serde_json::Value) {
         let has = |k: &str| v.get(k).is_some();
+        // The idle blank was set in minutes before 30 seconds could be chosen.
+        if !has("idle_blank_secs") {
+            if let Some(m) = v.get("idle_blank_mins").and_then(|m| m.as_u64()) {
+                self.idle_blank_secs = (m as u32).saturating_mul(60);
+            }
+        }
         // Sections YouTube took away (Trending: its browse id answers HTTP 400 to every client since
         // 2025) leave the sidebar and the start choice.
         self.sections.retain(|k| crate::store::Section::from_key(k).is_some());
@@ -890,5 +896,12 @@ mod tests {
     fn audio_only_is_off_in_old_settings_files() {
         assert!(!Settings::from_json(Some(serde_json::json!({"max_height": 720}))).audio_only);
         assert!(Settings::from_json(Some(serde_json::json!({"audio_only": true}))).audio_only);
+    }
+
+    #[test]
+    fn the_idle_blank_moves_from_minutes_to_seconds() {
+        assert_eq!(Settings::from_json(Some(serde_json::json!({"idle_blank_mins": 5}))).idle_blank_secs, 300);
+        assert_eq!(Settings::from_json(Some(serde_json::json!({"idle_blank_mins": 5, "idle_blank_secs": 30}))).idle_blank_secs, 30);
+        assert_eq!(Settings::from_json(None).idle_blank_secs, 0);
     }
 }

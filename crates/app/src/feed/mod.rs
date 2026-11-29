@@ -57,11 +57,15 @@ pub struct Prefs {
     /// Audio only (`crate::audio_only`): the engine clocks on video frames, so the smallest video
     /// rendition is played under the black screen.
     pub audio_only: bool,
+    /// The audio track picked in the menu for this video (`audioTrack.id`).
+    pub audio_track: Option<String>,
+    /// The preferred audio language ("de"): its track when none was picked.
+    pub audio_language: Option<String>,
 }
 
 impl Prefs {
     pub fn new(max_height: u32, codec: VideoCodec) -> Prefs {
-        Prefs { max_height, codec, allow_hdr: false, transport: Transport::Direct, keep_live: false, audio_only: false }
+        Prefs { max_height, codec, allow_hdr: false, transport: Transport::Direct, keep_live: false, audio_only: false, audio_track: None, audio_language: None }
     }
 }
 
@@ -121,6 +125,8 @@ impl FeedPlayer {
                 allow_hdr: prefs.allow_hdr && !crate::vplane::feed(),
                 allow_av1: crate::device::av1_decoder(),
                 need_url: matches!(prefs.transport, Transport::Direct),
+                // The same track engine A's manifest would play (#31).
+                audio_track: prefs.audio_track.clone().or_else(|| prefs.audio_language.as_deref().and_then(|l| resolved.audio_track_for(l))),
             },
         )
     }

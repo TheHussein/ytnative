@@ -5,10 +5,10 @@
 //! 1080p; above that VP9 or AV1. Audio: Opus (251) next to VP9/AV1, AAC (140) next to H.264,
 //! each falling back to the other.
 
-use crate::sabr::formats::{audio_codec, best_audio, video_codec, AudioCodec, VideoCodec};
+use crate::sabr::formats::{audio_codec, best_audio_of_track, video_codec, AudioCodec, VideoCodec};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub max_height: u32,
     /// Preferred codec; others are used when they reach a higher resolution (within the cap).
@@ -19,6 +19,8 @@ pub struct Request {
     pub allow_av1: bool,
     /// Only formats with a direct `url` (ranged mode); false for SABR.
     pub need_url: bool,
+    /// The audio track to play (`audioTrack.id`); `None`: the default (original) one.
+    pub audio_track: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,7 +111,7 @@ pub fn choose(adaptive: &[Value], r: Request) -> Option<Choice> {
     };
     let audio = prefs.iter().find_map(|ac| {
         let usable: Vec<Value> = adaptive.iter().filter(|f| !r.need_url || f["url"].is_string()).cloned().collect();
-        best_audio(&usable, *ac).cloned()
+        best_audio_of_track(&usable, *ac, r.audio_track.as_deref()).cloned()
     });
     let audio_codec = audio.as_ref().and_then(audio_codec);
     Some(Choice { video, audio, video_codec: vc, audio_codec })
@@ -135,7 +137,7 @@ mod tests {
     }
 
     fn req(max_height: u32, codec: VideoCodec) -> Request {
-        Request { max_height, codec, allow_hdr: false, allow_av1: true, need_url: true }
+        Request { max_height, codec, allow_hdr: false, allow_av1: true, need_url: true, audio_track: None }
     }
 
     #[test]
@@ -162,13 +164,13 @@ mod tests {
     #[test]
     fn hdr_only_when_allowed() {
         let mut r = req(2160, VideoCodec::Vp9);
-        assert_eq!(choose(&fmts(), r).unwrap().video_itag(), 315);
+        assert_eq!(choose(&fmts(), r.clone()).unwrap().video_itag(), 315);
         r.allow_hdr = true;
-        assert_eq!(choose(&fmts(), r).unwrap().video_itag(), 337);
+        assert_eq!(choose(&fmts(), r.clone()).unwrap().video_itag(), 337);
         // AV1 HDR at the same height wins over VP9 HDR.
         let mut f = fmts();
         f.push(json!({"itag":701,"url":"u","mimeType":"video/mp4; codecs=\"av01.0.13M.10.0.110.09.16.09.0\"","height":2160,"fps":60,"bitrate":20000000,"colorInfo":{"transferCharacteristics":"COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"}}));
-        assert_eq!(choose(&f, r).unwrap().video_itag(), 701);
+        assert_eq!(choose(&f, r.clone()).unwrap().video_itag(), 701);
         r.allow_hdr = false;
         assert_eq!(choose(&f, r).unwrap().video_itag(), 315);
     }

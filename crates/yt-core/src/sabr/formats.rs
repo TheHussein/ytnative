@@ -140,6 +140,33 @@ pub fn best_audio(adaptive: &[Value], codec: AudioCodec) -> Option<&Value> {
         .max_by_key(|f| n(f, "bitrate"))
 }
 
+/// Best audio of `codec` in audio track `track` (an `audioTrack.id` such as "de-DE.3"); the
+/// default track's ([`best_audio`]) when `track` is `None` or the video has no such track.
+pub fn best_audio_of_track<'a>(adaptive: &'a [Value], codec: AudioCodec, track: Option<&str>) -> Option<&'a Value> {
+    let Some(id) = track else { return best_audio(adaptive, codec) };
+    let has_track = adaptive.iter().any(|f| f["audioTrack"]["id"].as_str() == Some(id));
+    if !has_track {
+        return best_audio(adaptive, codec);
+    }
+    adaptive
+        .iter()
+        .filter(|f| audio_codec(f) == Some(codec) && !f["isDrc"].as_bool().unwrap_or(false))
+        .filter(|f| f["audioTrack"]["id"].as_str() == Some(id))
+        .max_by_key(|f| n(f, "bitrate"))
+}
+
+/// Finds a format by itag in audio track `track` (dubbed tracks repeat the original's itags);
+/// [`by_itag`] when `track` is `None` or no format of that itag is in it.
+pub fn by_itag_of_track<'a>(adaptive: &'a [Value], itag: i32, track: Option<&str>) -> Option<&'a Value> {
+    track
+        .and_then(|id| {
+            let mut c: Vec<&Value> = adaptive.iter().filter(|f| f["itag"].as_i64() == Some(itag as i64) && f["audioTrack"]["id"].as_str() == Some(id)).collect();
+            c.sort_by_key(|f| f["isDrc"].as_bool().unwrap_or(false));
+            c.first().copied()
+        })
+        .or_else(|| by_itag(adaptive, itag))
+}
+
 /// Finds a format by itag, preferring the non-DRC default audio track when an itag repeats.
 pub fn by_itag(adaptive: &[Value], itag: i32) -> Option<&Value> {
     let mut c: Vec<&Value> = adaptive.iter().filter(|f| f["itag"].as_i64() == Some(itag as i64)).collect();
@@ -178,5 +205,16 @@ mod tests {
         assert!(by_itag(&a, 140).unwrap()["isDrc"].is_null());
         let f = SabrFormat::from_json(&a[0]).unwrap();
         assert_eq!((f.track, f.height, f.id.lmt), (Track::Video, 1080, 1));
+    }
+
+    #[test]
+    fn a_chosen_audio_track_is_kept() {
+        let t = |id: &str, def: bool, br: u64| json!({"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":br,"audioTrack":{"id":id,"audioIsDefault":def}});
+        let a = vec![t("en.4", true, 130000), t("de-DE.3", false, 129000), t("fr-FR.3", false, 128000)];
+        assert_eq!(best_audio_of_track(&a, AudioCodec::Aac, None).unwrap()["audioTrack"]["id"], "en.4");
+        assert_eq!(best_audio_of_track(&a, AudioCodec::Aac, Some("de-DE.3")).unwrap()["audioTrack"]["id"], "de-DE.3");
+        assert_eq!(best_audio_of_track(&a, AudioCodec::Aac, Some("xx.1")).unwrap()["audioTrack"]["id"], "en.4");
+        assert_eq!(by_itag_of_track(&a, 140, Some("fr-FR.3")).unwrap()["audioTrack"]["id"], "fr-FR.3");
+        assert_eq!(by_itag_of_track(&a, 140, None).unwrap()["audioTrack"]["id"], "en.4");
     }
 }

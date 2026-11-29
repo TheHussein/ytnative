@@ -240,11 +240,12 @@ fn url_refused(e: &str) -> bool {
     e.contains("HTTP 403") || e.contains("HTTP 410")
 }
 
-/// Points `track` at a freshly resolved URL for the same itag. False when that is not possible.
-fn renew_url(track: &mut RangedTrack, refresh: &Option<Refresh>) -> bool {
+/// Points `track` at a freshly resolved URL for the same itag (in the same audio track: dubbed
+/// tracks repeat the original's itags). False when that is not possible.
+fn renew_url(track: &mut RangedTrack, audio_track: Option<&str>, refresh: &Option<Refresh>) -> bool {
     let Some(refresh) = refresh else { return false };
     let Some(r) = refresh() else { return false };
-    let Some(f) = r.adaptive.iter().find(|f| f["itag"].as_i64() == Some(track.itag as i64)) else {
+    let Some(f) = yt_core::sabr::formats::by_itag_of_track(&r.adaptive, track.itag, audio_track) else {
         crate::log(&format!("feed: itag {} is gone after re-resolving", track.itag));
         return false;
     };
@@ -270,6 +271,7 @@ pub fn run_ranged(fmt: serde_json::Value, ua: String, lane: Arc<Lane>, ctl: Arc<
         Ok(t) => t,
         Err(e) => return lane.fail(format!("open itag {}: {e:#}", fmt["itag"])),
     };
+    let audio_track = fmt["audioTrack"]["id"].as_str();
     let info = track.track().clone();
     let framer = match Framer::new(&info) {
         Ok(f) => f,
@@ -357,7 +359,7 @@ pub fn run_ranged(fmt: serde_json::Value, ua: String, lane: Arc<Lane>, ctl: Arc<
                     crate::log(&format!("feed: itag {} segment {seg}: {e:#}", track.itag));
                     if url_refused(&format!("{e:#}")) && renewals < 3 {
                         renewals += 1;
-                        if renew_url(&mut track, &refresh) {
+                        if renew_url(&mut track, audio_track, &refresh) {
                             continue;
                         }
                     }
@@ -392,7 +394,7 @@ pub fn run_ranged(fmt: serde_json::Value, ua: String, lane: Arc<Lane>, ctl: Arc<
                 crate::log(&format!("feed: itag {} segment {seg}: {e:#}", track.itag));
                 if url_refused(&format!("{e:#}")) && renewals < 3 {
                     renewals += 1;
-                    if renew_url(&mut track, &refresh) {
+                    if renew_url(&mut track, audio_track, &refresh) {
                         continue;
                     }
                 }
@@ -411,6 +413,7 @@ pub fn run_sabr(
     resolved: yt_core::streams::Resolved,
     tv: yt_core::bootstrap::TvConfig,
     itags: (i32, Option<i32>),
+    audio_track: Option<String>,
     video: Arc<Lane>,
     audio: Arc<Lane>,
     ctl: Arc<SourceCtl>,
@@ -424,7 +427,7 @@ pub fn run_sabr(
         Ok(h) => h,
         Err(e) => return fail(format!("http: {e}")),
     };
-    let mut s = match SabrStream::from_resolved(http, &resolved, &tv, Some(itags.0), itags.1) {
+    let mut s = match SabrStream::from_resolved(http, &resolved, &tv, Some(itags.0), itags.1, audio_track.as_deref()) {
         Ok(s) => s,
         Err(e) => return fail(format!("SABR: {e:#}")),
     };

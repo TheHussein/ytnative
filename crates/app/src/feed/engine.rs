@@ -416,8 +416,9 @@ fn spawn_fetchers(plan: &Plan, video: &Arc<Lane>, audio: &Arc<Lane>, ctl: &Arc<S
         Transport::Sabr(tv) => {
             let itag = |f: &Value| f["itag"].as_i64().unwrap_or(0) as i32;
             let itags = (itag(&plan.video_fmt), plan.audio_fmt.as_ref().map(itag));
+            let track = plan.audio_fmt.as_ref().and_then(|f| f["audioTrack"]["id"].as_str()).map(str::to_string);
             let (r, tv, v, a, c) = (plan.resolved.clone(), tv.clone(), video.clone(), audio.clone(), ctl.clone());
-            spawn("feed-sabr", Box::new(move || source::run_sabr(r, tv, itags, v, a, c)));
+            spawn("feed-sabr", Box::new(move || source::run_sabr(r, tv, itags, track, v, a, c)));
         }
     }
 }

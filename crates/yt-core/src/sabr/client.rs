@@ -270,13 +270,27 @@ impl SabrStream {
         video_itag: Option<i32>,
         audio_itag: Option<i32>,
     ) -> Result<SabrStream> {
+        Self::from_player_response_track(http, pr, client, user_agent, video_itag, audio_itag, None)
+    }
+
+    /// [`from_player_response`](Self::from_player_response) with the audio format taken from
+    /// audio track `audio_track` (dubbed tracks repeat the original's itags).
+    pub fn from_player_response_track(
+        http: reqwest::blocking::Client,
+        pr: &Value,
+        client: ClientInfo,
+        user_agent: &str,
+        video_itag: Option<i32>,
+        audio_itag: Option<i32>,
+        audio_track: Option<&str>,
+    ) -> Result<SabrStream> {
         let cfg = SabrConfig::from_player_response(pr, client, user_agent)?;
         let adaptive = pr["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let pick = |itag: Option<i32>| -> Result<Option<SabrFormat>> {
             match itag {
                 None => Ok(None),
                 Some(i) => {
-                    let f = formats::by_itag(adaptive, i).with_context(|| format!("itag {i} not in adaptiveFormats"))?;
+                    let f = formats::by_itag_of_track(adaptive, i, audio_track).with_context(|| format!("itag {i} not in adaptiveFormats"))?;
                     Ok(Some(SabrFormat::from_json(f).with_context(|| format!("itag {i} unusable"))?))
                 }
             }
@@ -291,9 +305,10 @@ impl SabrStream {
         tv: &crate::bootstrap::TvConfig,
         video_itag: Option<i32>,
         audio_itag: Option<i32>,
+        audio_track: Option<&str>,
     ) -> Result<SabrStream> {
         let client = ClientInfo::from_innertube(&r.client.context(tv).0).context("unknown client name")?;
-        SabrStream::from_player_response(http, &r.raw, client, r.client.user_agent(), video_itag, audio_itag)
+        SabrStream::from_player_response_track(http, &r.raw, client, r.client.user_agent(), video_itag, audio_itag, audio_track)
     }
 
     /// Sets the PO token (raw bytes, i.e. base64-decoded) sent in StreamerContext.

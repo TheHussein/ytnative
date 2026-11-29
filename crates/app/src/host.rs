@@ -2170,6 +2170,8 @@ impl Rig<YtHost> for AppRig {
                     fp.allow_hdr = s.hdr;
                     fp.keep_live = s.keep_live;
                     fp.audio_only = audio_only;
+                    fp.audio_track = prefs.audio_track.clone();
+                    fp.audio_language = prefs.audio_language.clone();
                     self.player.feed_prefs = Some(fp);
                     // A speed other than 1x on a TV whose engine B refused one: the system player.
                     self.player.prefer_feed = s.engine == "auto" && !(self.feed_no_rate && (speed - 1.0).abs() > 0.01);

@@ -143,7 +143,11 @@ enum Failure {
 fn repair() -> Result<(), Failure> {
     let id = plx_base::paths::app_id();
     let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default();
-    let cmd = command(&dir, id).ok_or(Failure::Unsupported)?;
+    #[cfg(not(windows))]
+    let gid = unsafe { libc::getgid() };
+    #[cfg(windows)]
+    let gid = 0;
+    let cmd = command(&dir, id, gid).ok_or(Failure::Unsupported)?;
     let luna = crate::ls2::Luna::wide(id).map_err(Failure::Failed)?;
     let reply = luna.call("luna://org.webosbrew.hbchannel.service/exec", &serde_json::json!({ "command": cmd }).to_string());
     match outcome(&reply) {
@@ -153,14 +157,19 @@ fn repair() -> Result<(), Failure> {
     }
 }
 
-/// The root shell command, for this app's own install only (both interpolated values checked).
-fn command(dir: &str, id: &str) -> Option<String> {
+/// The root shell command, for this app's own install only (both interpolated strings checked).
+/// Where the jailer does not add the device (a rooted TV in issue #8), the node is made in the
+/// jail's `/dev` itself, with the TV's own device numbers, readable by the app's group `gid`.
+fn command(dir: &str, id: &str, gid: u32) -> Option<String> {
     let id_ok = !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
     let dir_ok = dir == format!("/media/developer/apps/usr/palm/applications/{id}") || dir == format!("/media/cryptofs/apps/usr/palm/applications/{id}");
     (id_ok && dir_ok).then(|| {
         format!(
             "if [ \"$(id -u)\" != 0 ]; then printf '{NOT_ROOT_MARKER}'; elif [ ! -c {RTKMEM} ]; then exit 74; \
              elif /usr/bin/jailer -t native -p '{dir}' -i '{id}' /bin/true >/dev/null 2>&1 && [ -c '/var/palm/jail/{id}/dev/rtkmem' ]; \
+             then printf '{OK_MARKER}'; \
+             elif J='/var/palm/jail/{id}/dev' && [ -d \"$J\" ] && M=$(stat -c %t {RTKMEM}) && N=$(stat -c %T {RTKMEM}) \
+             && rm -f \"$J/rtkmem\" && mknod \"$J/rtkmem\" c $((0x$M)) $((0x$N)) && chown 0:{gid} \"$J/rtkmem\" && chmod 660 \"$J/rtkmem\"; \
              then printf '{OK_MARKER}'; else exit 74; fi"
         )
     })
@@ -239,10 +248,13 @@ mod tests {
     #[test]
     fn only_this_apps_install_is_repaired() {
         let id = "io.github.danzig666.ytnative";
-        let c = command(&format!("/media/developer/apps/usr/palm/applications/{id}"), id).unwrap();
+        let c = command(&format!("/media/developer/apps/usr/palm/applications/{id}"), id, 5000).unwrap();
         assert!(c.contains("jailer -t native -p '/media/developer/apps/usr/palm/applications/io.github.danzig666.ytnative' -i 'io.github.danzig666.ytnative'"));
-        assert!(command("/tmp/x", id).is_none());
-        assert!(command("/media/developer/apps/usr/palm/applications/a';reboot;'", "a';reboot;'").is_none());
+        // Where the jailer does not add it: the node itself, with the TV's numbers, for the app's group.
+        assert!(c.contains("J='/var/palm/jail/io.github.danzig666.ytnative/dev'"));
+        assert!(c.contains("mknod \"$J/rtkmem\" c $((0x$M)) $((0x$N))") && c.contains("chown 0:5000 \"$J/rtkmem\""));
+        assert!(command("/tmp/x", id, 5000).is_none());
+        assert!(command("/media/developer/apps/usr/palm/applications/a';reboot;'", "a';reboot;'", 5000).is_none());
     }
 
     #[test]

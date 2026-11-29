@@ -6,3 +6,4 @@
 - Fixed: the app starts on older TVs and projectors whose system loader crashed it before it could start (seen on webOS 3.7; found and first fixed by chrisbrummel, #33)
 - Fixed: on rooted 2019 Realtek TVs (UM7100, UM7400, UM7600...) where rebuilding the sandbox did not add /dev/rtkmem, ytnative now adds the device itself, so videos play without a manual fix (#8)
 - Fixed: videos you watch go to your YouTube watch history again for accounts where YouTube refused the TV client's history request ("The page needs to be reloaded") (#29)
+- Fixed: pressing Up or Down while the app is still starting no longer switches the start page to another section unseen: it stays on the section set in "Start in"

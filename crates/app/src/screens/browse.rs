@@ -478,7 +478,8 @@ impl Machine<YtHost> for BrowseScreen {
                 fx.invalidate(plx_machine::present::Provenance::Input);
             }
             ScreenEvent::Timer(T_NAV) => {
-                let on = cx.focus.current.filter(|k| k.entry == self.entry && k.elem >= NAV_BASE);
+                // Only a sidebar on screen switches sections.
+                let on = cx.focus.current.filter(|k| k.entry == self.entry && k.elem >= NAV_BASE && self.nav_open.get());
                 match on.and_then(|k| self.nav.index(k.elem, items.len())).map(|i| items[i].clone()) {
                     Some(NavItem::Section(s)) => self.switch(s, cx, fx),
                     Some(item) => {
@@ -625,6 +626,11 @@ impl Focusable<YtHost> for BrowseScreen {
                 Step::Edge if dir == Dir::Left => self.left_edge(key, &items, cx),
                 s => s,
             };
+        }
+        if key.elem >= NAV_BASE && !self.nav_open.get() {
+            // Focus parked on the hidden sidebar (start-up, before the section's cards are there):
+            // Up/Down must not walk it, which switched sections unseen and started on another one.
+            return if dir == Dir::Left { self.left_edge(key, &items, cx) } else { Step::Edge };
         }
         if key.elem >= NAV_BASE {
             // Right closes the sidebar, back to the card focus left (as BACK and a click beside it

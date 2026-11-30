@@ -308,6 +308,15 @@ impl Session {
         t.segment_start = pos;
     }
 
+    /// "Mark as watched": records the video in the account's watch history as watched to the end,
+    /// as SmartTube's menu item does (a playback record, then the watch time at the last second).
+    pub fn mark_watched(&mut self, video_id: &str) -> Result<()> {
+        let mut t = self.tracking_for(video_id)?;
+        let end = t.length_secs;
+        self.report_start(&mut t, end)?;
+        self.report_end(&mut t, end)
+    }
+
     /// Playback ends (or the player closes) at `pos`. Near the end it marks the video watched.
     pub fn report_end(&mut self, t: &mut Tracking, pos: f64) -> Result<()> {
         if !t.sent_playback {
@@ -453,6 +462,33 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(3));
         s.report_progress(&mut t, 3.0, true).unwrap();
         s.report_end(&mut t, 5.0).unwrap();
+        let mut token = None;
+        for _ in 0..10 {
+            if let Some(acts) = menu_map(&hist(&mut s)).get(VID) {
+                token = acts.iter().find(|a| a.kind == MenuKind::RemoveFromHistory).and_then(|a| a.token().map(str::to_string));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+        let token = token.expect("video did not appear in watch history");
+        s.feedback(&[&token]).unwrap();
+    }
+
+    /// "Mark as watched" puts a public test video in the real account's watch history, watched to
+    /// the end, then removes exactly that entry again.
+    #[test]
+    #[ignore]
+    fn live_mark_watched() {
+        use crate::actions::{menu_map, MenuKind};
+        const VID: &str = "jNQXAC9IVRw";
+        crate::accounts::live_data_dir();
+        let mut s = Session::new().unwrap();
+        let hist = |s: &mut Session| s.raw("browse", json!({ "browseId": "FEhistory" })).unwrap();
+        if menu_map(&hist(&mut s)).contains_key(VID) {
+            eprintln!("skipping: test video already in watch history");
+            return;
+        }
+        s.mark_watched(VID).unwrap();
         let mut token = None;
         for _ in 0..10 {
             if let Some(acts) = menu_map(&hist(&mut s)).get(VID) {

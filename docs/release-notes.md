@@ -11,3 +11,4 @@
 - Fixed: after closing the comments or "Save to playlist" opened from a video's menu, the selection stays on that video instead of jumping back to the first one (#36)
 - New: Left closes a video's menu (hold OK on a video), as BACK does; on a row with a setting (such as SponsorBlock on this channel) Left still changes the setting (#35)
 - Fixed: signed in, videos play again on networks where YouTube asks to "confirm you're not a bot": the signed-in TV client, the fallback for those, was refused with "The page needs to be reloaded" for some viewers (#34); for the same reason videos watched by some accounts still did not reach their YouTube watch history (#29)
+- New: "Mark as watched" also puts the video in your YouTube watch history, watched to the end, as in SmartTube (signed in, unless "Watch history" is off; "Mark as unwatched" stays on this TV) (#29)

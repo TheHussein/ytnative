@@ -2291,6 +2291,23 @@ impl Rig<YtHost> for AppRig {
                         store.youtube_progress.remove(id);
                     }
                 }
+                // Watched also goes to the account's YouTube history, as in SmartTube (#29);
+                // unwatched stays on this TV, as there.
+                if watched && self.store.settings.watch_history != "off" {
+                    let session = self.session.clone();
+                    let ids = ids.clone();
+                    let spawned = plx_base::task::spawn("mark watched", move || {
+                        for id in &ids {
+                            // Signed out there is no history to add it to.
+                            if let Err(e) = with_session(&session, |s| if s.signed_in() { s.mark_watched(id) } else { Ok(()) }) {
+                                crate::log(&format!("history: could not mark {id} watched: {e:#}"));
+                            }
+                        }
+                    });
+                    if spawned.is_none() {
+                        crate::log("mark watched: could not start worker thread");
+                    }
+                }
                 let msg = if watched { "Marked as watched" } else { "Marked as unwatched" };
                 self.store.toast(msg, self.now_ms);
                 _out.invalidate(plx_machine::present::Provenance::Input);

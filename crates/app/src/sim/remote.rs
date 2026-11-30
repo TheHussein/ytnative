@@ -20,16 +20,23 @@ pub const DEFAULT_PORT: u16 = 47800;
 const KEY_GAP_MS: u32 = 120;
 /// After an OK release: the press commits a beat later, and a key arriving sooner cancels it.
 const OK_SETTLE_MS: u32 = 400;
+/// The TV remote's auto-repeat: the first repeat after this long, then one every `REPEAT_MS`.
+const REPEAT_DELAY_MS: u32 = 500;
+const REPEAT_MS: u32 = 100;
 
 enum Step {
     Key(u32, u32),
     /// A key held down for this long (ms), then released: "okhold" (a card's menu).
     Hold(u32, u32, u32),
+    /// An arrow held down with the remote's auto-repeat (`downhold:<ms>`, `uphold:<ms>`): a
+    /// first repeat after `REPEAT_DELAY_MS`, then one every `REPEAT_MS`, until this time is up.
+    Repeat(u32, u32),
     Move(f32, f32),
     Wheel(f32),
     Click(f32, f32),
     ReleasePointer,
     Release(u32, u32),
+    RepeatOnce(u32),
     Wait(u32),
     Shot(PathBuf),
     Exit,
@@ -72,6 +79,8 @@ fn parse(tok: &str) -> Option<Step> {
         "right" => Step::Key(79 | ARROW, 0),
         "ok" | "enter" => Step::Key(13, 0),
         "okhold" => Step::Hold(13, 0, 1000),
+        t if t.starts_with("downhold:") => Step::Repeat(81 | ARROW, t[9..].parse().ok()?),
+        t if t.starts_with("uphold:") => Step::Repeat(82 | ARROW, t[7..].parse().ok()?),
         "back" => Step::Key(0, 482),
         // Any remote key by its webOS code, e.g. wcode:261 (play/pause).
         t if t.starts_with("wcode:") => Step::Key(0, t[6..].parse().ok()?),
@@ -185,6 +194,22 @@ impl Remote {
                     out.push(crate::input::key_input(sym, wcode, 1, now));
                     self.steps.push_front(Step::Release(sym, wcode));
                     self.not_before = now.ms + ms;
+                    break;
+                }
+                Step::Repeat(sym, ms) => {
+                    out.push(crate::input::key_input(sym, 0, 1, now));
+                    // Repeats at DELAY, DELAY + REPEAT, ... while the key is still held.
+                    let reps = if ms > REPEAT_DELAY_MS { (ms - REPEAT_DELAY_MS) / REPEAT_MS + 1 } else { 0 };
+                    self.steps.push_front(Step::Release(sym, 0));
+                    for _ in 0..reps {
+                        self.steps.push_front(Step::RepeatOnce(sym));
+                    }
+                    self.not_before = now.ms + REPEAT_DELAY_MS.min(ms);
+                    break;
+                }
+                Step::RepeatOnce(sym) => {
+                    out.push(crate::input::key_input(sym, 0, 1 | 0x100, now));
+                    self.not_before = now.ms + REPEAT_MS;
                     break;
                 }
                 Step::Release(sym, wcode) => {

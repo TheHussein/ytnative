@@ -240,12 +240,24 @@ impl<H: Host> Navigation<H> {
     ///
     /// [`moves_page`](Self::moves_page) makes the split, so the guard the dispatcher asks and the
     /// routing performed here cannot drift.
+    /// Where the top page returns to, for an op raised while no surface owns input. A surface
+    /// that closed and opened something in the same step (a card menu's "Comments" or "Save to
+    /// playlist": `Dismiss` of the menu, then `Push` / `Present`) raised it with ITS focus, which
+    /// the page cannot restore (its cards fell back to the first one): the page keeps the
+    /// return state it saved when that surface opened over it.
+    fn page_ret(&self, ret: ReturnState<H::Elem, H::Memory>) -> ReturnState<H::Elem, H::Memory> {
+        match self.top_page() {
+            Some(page) if ret.focus.is_some_and(|k| k.entry != page.id) => page.ret.clone(),
+            _ => ret,
+        }
+    }
+
     pub fn request(&mut self, op: NavOp<H::Arg>, ret: ReturnState<H::Elem, H::Memory>) -> Vec<Life<H>> {
         if self.moves_page(&op) {
             let ret = if let Some(InputOwner::Entry(owner)) = self.modals.input_owner() {
                 if let Some(e) = self.modals.entry_mut(owner) { e.ret = ret; }
                 self.top_page().map(|e| e.ret.clone()).unwrap_or_default()
-            } else { ret };
+            } else { self.page_ret(ret) };
             self.tabs.stack.request(op, ret);
             return Vec::new();
         }
@@ -253,6 +265,7 @@ impl<H: Host> Navigation<H> {
             NavOp::Present(arg) => {
                 let host = self.top_page().map(|e| e.id);
                 if let Some(InputOwner::Entry(owner)) = self.input_owner() {
+                    let ret = if self.modals.input_owner().is_none() { self.page_ret(ret) } else { ret };
                     if let Some(e) = self.entry_mut(owner) { e.ret = ret; }
                 }
                 let (_, mut out) = self.modals.present(&mut self.ids, arg, self.next_style);

@@ -41,6 +41,9 @@ const T_NAV: plx_machine::machine::TimerId = plx_machine::machine::TimerId(33);
 /// How long the focus rests on a sidebar section before it is switched to: moving through the
 /// sidebar with the keys loads only the section stopped at.
 const NAV_SETTLE_MS: u32 = 250;
+/// An Up / Down key last seen this recently is still held (the remote repeats a held key about
+/// every 100 ms after the first half second).
+const HELD_KEY_MS: u32 = 700;
 /// Two BACK presses this close together on the sidebar exit the app.
 const BACK_TWICE_MS: u32 = 700;
 /// Shelf rows (Home, topics): 16:9 cards starting right of the sidebar.
@@ -164,6 +167,9 @@ pub struct BrowseScreen {
     back_at: u32,
     exit_armed: bool,
     nav_ms: u32,
+    /// When an Up or Down key was last seen held (0 when released): a held key walks the
+    /// sidebar without switching, and the section is switched to once it is let go (#37).
+    nav_key_ms: u32,
     /// The sidebar was asked for (Left from the leftmost tile, or BACK): focus may stay there.
     nav_open: std::cell::Cell<bool>,
     /// A focus move the screen asks for (taken by the next `reconcile`).
@@ -222,6 +228,7 @@ impl BrowseScreen {
             back_at: 0,
             exit_armed: false,
             nav_ms: 0,
+            nav_key_ms: 0,
             nav_open: std::cell::Cell::new(false),
             focus_req: std::cell::Cell::new(None),
             nav_last: std::cell::Cell::new(NAV_BASE),
@@ -372,6 +379,14 @@ impl Machine<YtHost> for BrowseScreen {
             return self.step(&a, cx, fx);
         }
         let items = nav_items(cx);
+        if let ScreenEvent::Input(plx_machine::machine::InputEvent {
+            kind: plx_machine::machine::InputKind::Key { key: plx_machine::machine::Key::Up | plx_machine::machine::Key::Down, edge, .. }, ..
+        }) = ev {
+            self.nav_key_ms = match edge {
+                plx_machine::machine::Edge::Up => 0,
+                _ => cx.views.now_ms.max(1),
+            };
+        }
         if let ScreenEvent::FocusMoved { to, by, .. } = ev {
             if to.elem >= NAV_BASE {
                 self.nav_last.set(to.elem);
@@ -478,6 +493,12 @@ impl Machine<YtHost> for BrowseScreen {
                 fx.invalidate(plx_machine::present::Provenance::Input);
             }
             ScreenEvent::Timer(T_NAV) => {
+                // The key that moved here is still held: switch once it is let go. A key-up the
+                // TV never sent counts as let go once no repeat came for a while.
+                if self.nav_key_ms != 0 && cx.views.now_ms.wrapping_sub(self.nav_key_ms) < HELD_KEY_MS {
+                    fx.push(Fx::Timer { id: T_NAV, after_ms: NAV_SETTLE_MS });
+                    return Handled::Yes;
+                }
                 // Only a sidebar on screen switches sections.
                 let on = cx.focus.current.filter(|k| k.entry == self.entry && k.elem >= NAV_BASE && self.nav_open.get());
                 match on.and_then(|k| self.nav.index(k.elem, items.len())).map(|i| items[i].clone()) {

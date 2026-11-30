@@ -1333,9 +1333,17 @@ impl Machine<YtHost> for MenuScreen {
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: key @ (Key::Left | Key::Right), edge: edge @ (Edge::Down | Edge::Repeat), .. }, .. }) if self.choice.is_none() => {
                 if let Some(i) = self.list.focused(cx, n) {
                     let act = self.acts[i].1.clone();
-                    if self.value(&act, cx).is_some() && (*edge == Edge::Down || repeats(&act)) {
-                        self.run(&act, if *key == Key::Left { -1 } else { 1 }, cx, fx);
+                    if self.value(&act, cx).is_some() {
+                        if *edge == Edge::Down || repeats(&act) {
+                            self.run(&act, if *key == Key::Left { -1 } else { 1 }, cx, fx);
+                        }
+                        return Handled::Yes;
                     }
+                }
+                // Left on a row without a value closes the menu, as BACK does (#35); a value row
+                // keeps Left for stepping its value.
+                if *key == Key::Left && *edge == Edge::Down {
+                    fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
                 }
                 Handled::Yes
             }

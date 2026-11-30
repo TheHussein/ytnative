@@ -10,3 +10,4 @@
 - Fixed: holding Up or Down in the sidebar no longer opens the first section passed on the way: the section the selection stops on opens once the key is let go, and the marked section stays the one on screen (#37)
 - Fixed: after closing the comments or "Save to playlist" opened from a video's menu, the selection stays on that video instead of jumping back to the first one (#36)
 - New: Left closes a video's menu (hold OK on a video), as BACK does; on a row with a setting (such as SponsorBlock on this channel) Left still changes the setting (#35)
+- Fixed: signed in, videos play again on networks where YouTube asks to "confirm you're not a bot": the signed-in TV client, the fallback for those, was refused with "The page needs to be reloaded" for some viewers (#34)

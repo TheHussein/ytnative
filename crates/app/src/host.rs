@@ -273,6 +273,8 @@ pub enum YtFx {
     VideoRect(Option<[i32; 4]>),
     Suggest(String),
     EditSettings(Box<dyn FnOnce(&mut Settings) + Send>),
+    /// The video now selected in Subscriptions, remembered for its next load (#38).
+    SubsPosition(String),
     /// Mark (`true`) or unmark videos as watched on this TV.
     MarkWatched(Vec<String>, bool),
     SignInStart,
@@ -290,6 +292,10 @@ pub enum YtFx {
 
 /// How many pages that failed for the network are kept to load again.
 const NET_RETRY_PAGES: usize = 6;
+/// The video last selected in Subscriptions (#38), in the data folder.
+const SUBS_POSITION_FILE: &str = "subscriptions_position.txt";
+/// Pages of Subscriptions loaded at most to reach the remembered video (about 20 videos each).
+const SUBS_RESTORE_PAGES: u32 = 15;
 
 pub enum YtMsg {
     Loaded(FeedKey),
@@ -463,6 +469,8 @@ pub struct AppRig {
     /// Pages that failed for the network and the screen that asked for each: loaded again when
     /// due (`Feed::retry_due`: the connection came back, or a while went by). The newest few.
     net_failed: Vec<(FeedKey, MachineId)>,
+    /// Subscriptions loading on down to the remembered video: (its id, pages loaded for it).
+    subs_restore: Option<(String, u32)>,
     next_req: u32,
     pub player: Player,
     sb: yt_core::ext::sponsorblock::SkipTracker,
@@ -575,6 +583,7 @@ impl AppRig {
             signin_run: 0,
             feeds_epoch: 0,
             net_failed: Vec::new(),
+            subs_restore: None,
             next_req: 0,
             player: Player::new(),
             sb: Default::default(),
@@ -615,6 +624,10 @@ impl AppRig {
         };
         rig.store.local = yt_core::local_playlists::Store::load();
         rig.store.watched = yt_core::watched::Watched::load();
+        rig.store.subs_position = std::fs::read_to_string(yt_core::paths::data_file(SUBS_POSITION_FILE))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         rig.local_feeds();
         if rig.store.settings.keep_play_next {
             rig.store.play_next = yt_core::local_playlists::load_queue();
@@ -1036,6 +1049,37 @@ impl AppRig {
         }
     }
 
+    /// "Remember position in Subscriptions" (#38): a fresh load of Subscriptions goes on loading
+    /// pages down to the remembered video (at most `SUBS_RESTORE_PAGES`), then asks the browse
+    /// screen to select it.
+    fn restore_subs(&mut self, from: MachineId, append: bool) {
+        if !self.store.settings.remember_subs_position {
+            self.subs_restore = None;
+            return;
+        }
+        if !append {
+            self.subs_restore = self.store.subs_position.clone().map(|id| (id, 0));
+        }
+        let Some((id, pages)) = self.subs_restore.clone() else { return };
+        let key = FeedKey::Section(Section::Subscriptions);
+        if self.store.cards(&key).iter().any(|c| c.item.id == id) {
+            self.subs_restore = None;
+            self.store.subs_seek = (self.store.subs_seek.0.wrapping_add(1), id);
+            return;
+        }
+        let next = self.store.feed(&key).and_then(|f| f.continuation.clone());
+        match next {
+            Some(c) if pages < SUBS_RESTORE_PAGES => {
+                self.subs_restore = Some((id, pages + 1));
+                self.store.mark_loading(&key);
+                let epoch = self.feeds_epoch;
+                self.spawn(from, "more", move |s| load_page(s, epoch, &key, Some(c)));
+            }
+            // Gone from the feed (or too far down): Subscriptions stays at its top.
+            _ => self.subs_restore = None,
+        }
+    }
+
     fn next_addr(&mut self, to: MachineId) -> Addr {
         self.next_req += 1;
         Addr { to, req: RequestId(self.next_req) }
@@ -1316,6 +1360,9 @@ impl AppRig {
                         crate::log(&format!("feed {key:?}: {} cards", self.store.cards(&key).len()));
                         let n = self.store.cards(&key).len();
                         self.dearrow(addr, &key, before..n);
+                        if key == FeedKey::Section(Section::Subscriptions) {
+                            self.restore_subs(addr.to, append);
+                        }
                         out.push((addr, YtMsg::Loaded(key)));
                     }
                 }
@@ -2265,6 +2312,14 @@ impl Rig<YtHost> for AppRig {
             YtFx::VideoRect(r) => self.video_target = r.map_or([0.0, 0.0, 1920.0, 1080.0], |r| r.map(|v| v as f32)),
             YtFx::Suggest(prefix) => {
                 self.spawn(from, "suggest", move |s| Work::Suggestions(with_session(s, |s| s.suggestions(&prefix)).unwrap_or_default()));
+            }
+            YtFx::SubsPosition(id) => {
+                if self.store.subs_position.as_deref() != Some(id.as_str()) {
+                    if let Err(e) = yt_core::fsutil::write_atomic(&yt_core::paths::data_file(SUBS_POSITION_FILE), id.as_bytes()) {
+                        crate::log(&format!("subscriptions position: save failed: {e}"));
+                    }
+                    self.store.subs_position = Some(id);
+                }
             }
             YtFx::MarkWatched(ids, watched) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());

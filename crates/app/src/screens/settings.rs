@@ -444,6 +444,7 @@ fn items(page: SettingsPage, s: &Settings) -> Vec<Item> {
                     let cur = Section::from_key(&s.boot_section).unwrap_or(Section::Home);
                     s.boot_section = cycle(Section::ALL, cur, d).key().into();
                 }),
+                Opt("Remember position in Subscriptions", |s| on_off(s.remember_subs_position), |s, _| s.remember_subs_position = !s.remember_subs_position),
                 Opt("Black background (OLED)", |s| on_off(s.black_background), |s, _| s.black_background = !s.black_background),
                 Opt("Blank screen when idle (OLED)", |s| match s.idle_blank_secs {
                     0 => "Off".into(),

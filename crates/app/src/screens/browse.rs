@@ -186,6 +186,8 @@ pub struct BrowseScreen {
     covered_gen: u32,
     /// Frames left in which the focused row is revealed again (see `Uncover`).
     reveal_ticks: u8,
+    /// The last `Store::subs_seek` request handled ("Remember position in Subscriptions", #38).
+    subs_seek_seen: u32,
 }
 
 fn nav_items(cx: &Cx<'_, YtHost>) -> Vec<NavItem> {
@@ -236,6 +238,7 @@ impl BrowseScreen {
             state: State(section.key().into()),
             covered_gen: 0,
             reveal_ticks: 0,
+            subs_seek_seen: store.subs_seek.0,
         }
     }
 
@@ -353,6 +356,34 @@ impl BrowseScreen {
         }
     }
 
+    /// Subscriptions on screen with "Remember position in Subscriptions" on (#38).
+    fn remembers_subs(&self, cx: &Cx<'_, YtHost>) -> bool {
+        self.shown.is_none() && self.section == Section::Subscriptions && cx.views.store.settings.remember_subs_position && !self.rows_mode(cx)
+    }
+
+    /// The host loaded Subscriptions down to the remembered video: select it, unless the viewer
+    /// already moved away from the first video meanwhile.
+    fn apply_subs_seek(&mut self, cx: &Cx<'_, YtHost>, fx: &mut Effects<'_, YtHost>) {
+        let (n, id) = &cx.views.store.subs_seek;
+        if *n == self.subs_seek_seen {
+            return;
+        }
+        self.subs_seek_seen = *n;
+        if !self.remembers_subs(cx) || self.nav_open.get() {
+            return;
+        }
+        let src = self.src(cx);
+        let last = self.content_last.get();
+        if last != 0 && src.cards.first().is_some_and(|c| c.elem != last) {
+            return;
+        }
+        if let Some(c) = src.cards.iter().find(|c| c.item.id == *id) {
+            self.focus_req.set(Some(c.elem));
+            self.content_last.set(c.elem);
+            fx.invalidate(plx_machine::present::Provenance::Lifecycle);
+        }
+    }
+
     fn rows_mode(&self, cx: &Cx<'_, YtHost>) -> bool {
         cx.views.store.feed(&self.key()).is_some_and(|f| f.has_rows())
     }
@@ -379,6 +410,7 @@ impl Machine<YtHost> for BrowseScreen {
             return self.step(&a, cx, fx);
         }
         let items = nav_items(cx);
+        self.apply_subs_seek(cx, fx);
         if let ScreenEvent::Input(plx_machine::machine::InputEvent {
             kind: plx_machine::machine::InputKind::Key { key: plx_machine::machine::Key::Up | plx_machine::machine::Key::Down, edge, .. }, ..
         }) = ev {
@@ -392,6 +424,14 @@ impl Machine<YtHost> for BrowseScreen {
                 self.nav_last.set(to.elem);
             } else if !self.nav_open.get() {
                 self.content_last.set(to.elem);
+                // The viewer's own move in Subscriptions: remembered for its next load (#38).
+                if matches!(by, plx_machine::machine::By::Dir | plx_machine::machine::By::Pointer) && self.remembers_subs(cx) {
+                    if let Some(card) = cx.views.store.card(to.elem) {
+                        if cx.views.store.subs_position.as_deref() != Some(card.item.id.as_str()) {
+                            fx.push(Fx::App(YtFx::SubsPosition(card.item.id.clone())));
+                        }
+                    }
+                }
             }
             if to.elem >= NAV_BASE {
             } else if self.nav_open.get() && *by == plx_machine::machine::By::Pointer {

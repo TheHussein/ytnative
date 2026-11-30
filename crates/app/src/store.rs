@@ -304,6 +304,11 @@ pub struct Store {
     pub play_next: Vec<yt_core::local_playlists::Video>,
     /// The playlists on this TV (saved by the Rig after every change).
     pub local: yt_core::local_playlists::Store,
+    /// The video last selected in Subscriptions ("Remember position in Subscriptions", #38).
+    pub subs_position: Option<String>,
+    /// A request to select that video once Subscriptions has loaded down to it: (number, video
+    /// id), a new number per request (see `BrowseScreen`).
+    pub subs_seek: (u32, String),
     /// Videos marked as watched on this TV.
     pub watched: yt_core::watched::Watched,
     /// YouTube's own progress of the marked videos' cards, put back by "Mark as unwatched".

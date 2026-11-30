@@ -495,6 +495,9 @@ pub struct Settings {
     /// Channels / playlists pinned to the sidebar: (title, browse id, params).
     pub pinned: Vec<(String, String, Option<String>)>,
     pub boot_section: String,
+    /// Subscriptions opens on the video selected there last, loading the newer ones above it, as
+    /// SmartTube's "Remember position in Subscriptions" (#38).
+    pub remember_subs_position: bool,
     /// OLED protection: blank the screen after this many seconds without input while no video
     /// plays (0 = never; the TV's own screensaver still runs). Saved in minutes before (#32).
     pub idle_blank_secs: u32,
@@ -667,6 +670,7 @@ impl Default for Settings {
                 .map(|s| s.key().to_string())
                 .collect(),
             boot_section: "home".into(),
+            remember_subs_position: false,
             idle_blank_secs: 0,
             time_24h: true,
             accent: "red".into(),

@@ -71,6 +71,9 @@ pub enum YtArg {
     Replies(String, String),
     /// Video info: description + chapters.
     Info,
+    /// The same page for a video that isn't playing (a card's menu, #39), by video id: its page
+    /// is loaded, and a chapter starts the video there.
+    VideoInfo(String),
     /// Chapter selector over the player.
     Chapters,
     /// "Save to playlist" picker for a video.
@@ -107,6 +110,7 @@ impl ScreenArg for YtArg {
             YtArg::SearchFilters(_) => 11,
             YtArg::Replies(..) => 12,
             YtArg::Info => 13,
+            YtArg::VideoInfo(_) => 39,
             YtArg::PlaylistPicker(..) => 14,
             YtArg::Pin(_) => 15,
             YtArg::Chapters => 16,
@@ -245,6 +249,10 @@ pub enum YtFx {
     EditFilters(Box<dyn FnOnce(&mut yt_core::search_filters::Filters) + Send>),
     /// `key` names the list in the store: a video id (top-level comments) or a replies token.
     LoadComments { key: String, continuation: Option<String>, append: bool },
+    /// The watch page of a video that isn't playing, for its info page (`Store::video_info`).
+    LoadVideoInfo(String),
+    /// The next Play of `video_id` starts at `ms` (a chapter picked on its info page).
+    StartAt { video_id: String, ms: u64 },
     Load(FeedKey),
     More(FeedKey),
     /// More videos of one row of a feed (rows continue to the right).
@@ -304,6 +312,7 @@ pub enum YtMsg {
     SignIn,
     Acted,
     Comments,
+    VideoInfo,
     LiveChat,
     /// A playlist page's Shuffle: the first video, drawn from the whole playlist (None: it could
     /// not be had, the shuffle starts from the videos on the page). Delivered to the app itself
@@ -375,7 +384,8 @@ impl Mounter<YtHost> for Mount {
             YtArg::Accounts => Box::new(screens::accounts::AccountsScreen::new(entry)),
             YtArg::Comments(v) => Box::new(screens::comments::CommentsScreen::new(entry, v.clone(), None)),
             YtArg::Replies(token, author) => Box::new(screens::comments::CommentsScreen::new(entry, token.clone(), Some(author.clone()))),
-            YtArg::Info => Box::new(screens::info::InfoScreen::new(entry)),
+            YtArg::Info => Box::new(screens::info::InfoScreen::new(entry, None)),
+            YtArg::VideoInfo(v) => Box::new(screens::info::InfoScreen::new(entry, Some(v.clone()))),
             YtArg::Chapters => Box::new(screens::chapters::ChaptersScreen::new(entry)),
             YtArg::Pin(p) => Box::new(screens::pin::PinScreen::new(entry, p.clone())),
             YtArg::PlaylistPicker(v) => Box::new(screens::menu::MenuScreen::playlists(entry, v.clone(), cx)),
@@ -398,6 +408,7 @@ enum Work {
     /// DeArrow replacements: (video id, title, thumbnail url).
     Branding(Vec<(String, Option<String>, Option<String>)>),
     Comments { video_id: String, page: Option<yt_core::comments::CommentsPage>, append: bool },
+    VideoInfo(String, Result<yt_core::watch::WatchInfo, String>),
     /// `epoch`: `AppRig::feeds_epoch` when asked; a page of an older epoch (asked before the feeds
     /// were cleared: another account or region) is dropped.
     Page { epoch: u64, key: FeedKey, page: yt_core::model::Page, append: bool, failed: Option<String> },
@@ -1404,6 +1415,13 @@ impl AppRig {
                     }
                     c.loading = false;
                     out.push((addr, YtMsg::Comments));
+                }
+                Work::VideoInfo(video_id, result) => {
+                    // Only the page still asked for (another video's info may have been opened since).
+                    if self.store.video_info.as_ref().is_some_and(|(v, _)| *v == video_id) {
+                        self.store.video_info = Some((video_id, Some(result)));
+                    }
+                    out.push((addr, YtMsg::VideoInfo));
                 }
                 Work::LiveChat { gen, page } => {
                     if let Some(poll) = self.store.live_chat.apply(gen, page) {
@@ -2519,6 +2537,21 @@ impl Rig<YtHost> for AppRig {
                     Work::Comments { video_id, page: page.ok(), append }
                 });
             }
+            YtFx::LoadVideoInfo(video_id) => {
+                // Loaded already (or loading): kept while the same video's page is opened again.
+                if self.store.video_info.as_ref().is_some_and(|(v, r)| *v == video_id && !matches!(r, Some(Err(_)))) {
+                    return;
+                }
+                self.store.video_info = Some((video_id.clone(), None));
+                self.spawn(from, "video info", move |s| {
+                    let r = with_session(s, |s| s.watch(&video_id, None)).map_err(|e| {
+                        crate::log(&format!("video info: {e:#}"));
+                        format!("{e:#}")
+                    });
+                    Work::VideoInfo(video_id, r)
+                });
+            }
+            YtFx::StartAt { video_id, ms } => self.pending_start = Some((video_id, ms)),
             YtFx::Toast(m) => self.store.toast(m, self.now_ms),
             YtFx::LiveChat(Some((video_id, token))) => {
                 self.live_chat_from = Some(from);

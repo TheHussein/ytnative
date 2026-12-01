@@ -58,6 +58,8 @@ enum Act {
     SearchFor(String),
     User(UserAction),
     Comments(String),
+    /// A card's video: its info page (description, chapters).
+    VideoInfo(String),
     /// The live chat of the live stream playing.
     LiveChat,
     Info,
@@ -293,7 +295,7 @@ const SUB_STYLES: &[&str] = &["outline", "shadow", "box"];
 const SUB_FONTS: &[&str] = &["default", "sans", "serif", "mono", "roboto"];
 
 /// Card-menu item kinds, in the default order, with their settings labels.
-pub const CARD_ITEMS: [(&str, &str); 21] = [
+pub const CARD_ITEMS: [(&str, &str); 22] = [
     ("play", "Card menu: Play"),
     ("play_start", "Card menu: Play from the start"),
     ("play_private", "Card menu: Play without history"),
@@ -313,6 +315,7 @@ pub const CARD_ITEMS: [(&str, &str); 21] = [
     ("block", "Card menu: Block channel"),
     ("sponsorblock", "Card menu: SponsorBlock on this channel"),
     ("subscribe", "Card menu: Subscribe / unsubscribe"),
+    ("info", "Card menu: Video info & chapters"),
     ("comments", "Card menu: Comments"),
     ("share", "Card menu: Share"),
 ];
@@ -472,6 +475,7 @@ impl MenuScreen {
                         }
                     }
                 }
+                tagged.push(("info", tr("Video info & chapters").to_string(), Act::VideoInfo(v.to_string())));
                 if !cx.views.store.settings.child_mode {
                     tagged.push(("comments", tr("Comments").to_string(), Act::Comments(v.to_string())));
                 }
@@ -1157,6 +1161,10 @@ impl MenuScreen {
             Act::PlayNext(v, add) => {
                 fx.push(Fx::App(YtFx::PlayNext { video: v.clone(), add: *add }));
                 fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
+            }
+            Act::VideoInfo(v) => {
+                fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
+                fx.push(Fx::Nav(NavOp::Push(YtArg::VideoInfo(v.clone()))));
             }
             Act::Comments(v) => {
                 fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));

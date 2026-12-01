@@ -1,9 +1,10 @@
 //! Video info (over the player): title, channel, stats, description, and the chapter list —
-//! OK on a chapter jumps there and returns to the video. A description longer than the screen
+//! OK on a chapter jumps there and returns to the video. Opened from a card's menu (#39) it shows
+//! a video that isn't playing: its page is loaded, and OK on a chapter starts the video there. A description longer than the screen
 //! scrolls: Up / Down while it is selected (Left from the chapters), the wheel or the pointer
 //! resting at the top / bottom edge while the pointer is over it.
 
-use crate::host::{YtFx, YtHost};
+use crate::host::{YtArg, YtFx, YtHost, YtMsg};
 use crate::ui::{self, Row, VList};
 use plx_machine::machine::{Canon, Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind, Key, LogicalState, Machine, NavOp, ScreenEvent};
 use plx_ui::frame::Budget;
@@ -59,11 +60,37 @@ pub struct InfoScreen {
     scroll: f32,
     /// The wrapped description, kept while the text is the same.
     wrapped: Option<(String, Vec<String>)>,
+    /// From a card's menu: the video (not the one playing).
+    video: Option<String>,
 }
 
 impl InfoScreen {
-    pub fn new(entry: EntryId) -> Self {
-        InfoScreen { list: VList { entry, group: G, base: BASE, rect: Rect::new(1180.0, 180.0, 680.0, 860.0), row_h: 56.0, text_size: 24 }, scroll: 0.0, wrapped: None }
+    pub fn new(entry: EntryId, video: Option<String>) -> Self {
+        InfoScreen { list: VList { entry, group: G, base: BASE, rect: Rect::new(1180.0, 180.0, 680.0, 860.0), row_h: 56.0, text_size: 24 }, scroll: 0.0, wrapped: None, video }
+    }
+    /// The video's page: the playing video's, or the card's once loaded.
+    fn watch<'a>(&self, cx: &Cx<'a, YtHost>) -> Option<&'a yt_core::watch::WatchInfo> {
+        match &self.video {
+            None => cx.views.player.extras.watch.as_ref(),
+            Some(v) => match &cx.views.store.video_info {
+                Some((id, Some(Ok(w)))) if id == v => Some(w),
+                _ => None,
+            },
+        }
+    }
+    /// The card's page could not be loaded: the message to show.
+    fn failed(&self, cx: &Cx<'_, YtHost>) -> Option<String> {
+        let v = self.video.as_ref()?;
+        match &cx.views.store.video_info {
+            Some((id, Some(Err(e)))) if id == v => {
+                Some(crate::net::classify(e).map_or_else(|| crate::i18n::tr("Couldn't load this page").to_string(), |n| crate::i18n::tr(n.title()).to_string()))
+            }
+            _ => None,
+        }
+    }
+    /// Where the playing video is (its chapter is marked and selected first); none for a card.
+    fn position(&self, cx: &Cx<'_, YtHost>) -> Option<u64> {
+        self.video.is_none().then_some(cx.views.player.position_ms)
     }
     fn desc_key(&self) -> FocusKey<u32> {
         FocusKey { entry: self.list.entry, elem: DESC }
@@ -81,7 +108,7 @@ impl InfoScreen {
         fx.invalidate(plx_machine::present::Provenance::Input);
     }
     fn chapters<'a>(&self, cx: &Cx<'a, YtHost>) -> Vec<(String, u64)> {
-        cx.views.player.extras.watch.as_ref().map(|w| w.chapters.iter().map(|c| (c.title.clone(), c.start_ms)).collect()).unwrap_or_default()
+        self.watch(cx).map(|w| w.chapters.iter().map(|c| (c.title.clone(), c.start_ms)).collect()).unwrap_or_default()
     }
 }
 
@@ -113,6 +140,16 @@ impl Machine<YtHost> for InfoScreen {
                 self.scroll_by(if *k == Key::Down { KEY_LINES } else { -KEY_LINES }, fx);
                 Handled::Yes
             }
+            ScreenEvent::Mount => {
+                if let Some(v) = &self.video {
+                    fx.push(Fx::App(YtFx::LoadVideoInfo(v.clone())));
+                }
+                Handled::Yes
+            }
+            ScreenEvent::Async(_, YtMsg::VideoInfo) => {
+                fx.invalidate(plx_machine::present::Provenance::Lifecycle);
+                Handled::Yes
+            }
             ScreenEvent::Unmount => {
                 ui::INFO_DESC_HOVER.store(false, std::sync::atomic::Ordering::Relaxed);
                 Handled::Yes
@@ -120,8 +157,17 @@ impl Machine<YtHost> for InfoScreen {
             ScreenEvent::Activate(e) => {
                 let ch = self.chapters(cx);
                 if let Some(i) = self.list.index(*e, ch.len()) {
-                    fx.push(Fx::App(YtFx::SeekTo(ch[i].1)));
-                    fx.push(Fx::Nav(NavOp::Pop));
+                    match &self.video {
+                        None => {
+                            fx.push(Fx::App(YtFx::SeekTo(ch[i].1)));
+                            fx.push(Fx::Nav(NavOp::Pop));
+                        }
+                        // A card's video: it starts at the chapter, in place of this page.
+                        Some(v) => {
+                            fx.push(Fx::App(YtFx::StartAt { video_id: v.clone(), ms: ch[i].1 }));
+                            fx.push(Fx::Nav(NavOp::Replace(YtArg::Player { video_id: v.clone(), playlist: None })));
+                        }
+                    }
                 }
                 Handled::Yes
             }
@@ -157,7 +203,7 @@ impl Focusable<YtHost> for InfoScreen {
             // Right: the chapter being played.
             return match dir {
                 Dir::Right if !ch.is_empty() => {
-                    let pos = cx.views.player.position_ms;
+                    let pos = self.position(cx).unwrap_or(0);
                     Step::Move(self.list.key(ch.iter().rposition(|c| c.1 <= pos).unwrap_or(0)))
                 }
                 _ => Step::Edge,
@@ -183,8 +229,8 @@ impl Focusable<YtHost> for InfoScreen {
         if ch.is_empty() {
             return self.desc_key();
         }
-        // Start on the chapter being played.
-        let pos = cx.views.player.position_ms;
+        // Start on the chapter being played (a card's video: the first).
+        let pos = self.position(cx).unwrap_or(0);
         let cur = ch.iter().rposition(|c| c.1 <= pos).unwrap_or(0);
         self.list.key(cur)
     }
@@ -213,10 +259,13 @@ impl Screen<YtHost> for InfoScreen {
         let cx = f.cx;
         ui::fill(p, Rect::new(0.0, 0.0, 1920.0, 1080.0), 0.0, [0.03, 0.03, 0.05, 0.94]);
         let st = cx.views.player;
-        let w = st.extras.watch.as_ref();
+        let w = self.watch(cx);
         let m = f.measure;
-        ui::text_cut(p, m, &st.title, 80.0, 70.0, 1760.0, 42, ui::WHITE, ui::ALIGN_LEFT, true);
-        let mut meta = super::player::author_line(st, "  \u{2022}  ");
+        let (title, mut meta) = match &self.video {
+            None => (st.title.clone(), super::player::author_line(st, "  \u{2022}  ")),
+            Some(_) => (w.map(|w| w.title.clone()).unwrap_or_default(), w.map(|w| w.channel_name.clone()).unwrap_or_default()),
+        };
+        ui::text_cut(p, m, &title, 80.0, 70.0, 1760.0, 42, ui::WHITE, ui::ALIGN_LEFT, true);
         if let Some(w) = w {
             for t in [&w.subscriber_count_text, &w.view_count_text, &super::common::video_age(w), &w.like_count_text].into_iter().flatten() {
                 meta.push_str(&format!("  \u{2022}  {t}"));
@@ -225,7 +274,12 @@ impl Screen<YtHost> for InfoScreen {
         // The left column (stats, description) ends short of the chapter column.
         let col_w = 1180.0 - 80.0 - 40.0;
         ui::text_cut(p, m, &meta, 80.0, 130.0, col_w, 26, ui::DIM, ui::ALIGN_LEFT, false);
-        let desc = w.map(|w| w.description.as_str()).unwrap_or("");
+        // A card's page still loading, or failed: a line in place of the description.
+        let note = match (&self.video, w) {
+            (Some(_), None) => Some(self.failed(cx).unwrap_or_else(|| crate::i18n::tr("Loading\u{2026}").to_string())),
+            _ => None,
+        };
+        let desc = note.as_deref().or(w.map(|w| w.description.as_str())).unwrap_or("");
         if self.wrapped.as_ref().is_none_or(|(d, _)| d != desc) {
             self.wrapped = Some((desc.to_string(), wrap(m, desc, col_w, DESC_SIZE, 5000)));
             self.scroll = 0.0;
@@ -254,12 +308,13 @@ impl Screen<YtHost> for InfoScreen {
         }
         ui::stop(f, self.desc_key(), DESC_RECT, Rect::new(0.0, 0.0, 1920.0, 1080.0));
         let ch = self.chapters(cx);
-        if ch.is_empty() {
+        if note.is_some() {
+            // Nothing to say about chapters yet.
+        } else if ch.is_empty() {
             ui::text(p, "No chapters", 1180.0, 190.0, 28, ui::FAINT, ui::ALIGN_LEFT, false);
         } else {
             ui::text(p, "Chapters", 1180.0, 130.0, 30, ui::WHITE, ui::ALIGN_LEFT, true);
-            let pos = st.position_ms;
-            let cur = ch.iter().rposition(|c| c.1 <= pos);
+            let cur = self.position(cx).and_then(|pos| ch.iter().rposition(|c| c.1 <= pos));
             let rows: Vec<Row> = ch
                 .iter()
                 .enumerate()

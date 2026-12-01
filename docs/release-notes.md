@@ -13,3 +13,4 @@
 - Fixed: signed in, videos play again on networks where YouTube asks to "confirm you're not a bot": the signed-in TV client, the fallback for those, was refused with "The page needs to be reloaded" for some viewers (#34); for the same reason videos watched by some accounts still did not reach their YouTube watch history (#29)
 - New: "Mark as watched" also puts the video in your YouTube watch history, watched to the end, as in SmartTube (signed in, unless "Watch history" is off; "Mark as unwatched" stays on this TV) (#29)
 - New: "Remember position in Subscriptions" (Settings, Interface): Subscriptions opens on the video you last had selected there, with the newer videos loaded above it, as in SmartTube (#38)
+- New: "Video info & chapters" in the menu of a video (hold OK on it) shows its description, stats and chapters without playing it; OK on a chapter starts the video there. It can be hidden or moved on the "Card menu" settings page (#39)

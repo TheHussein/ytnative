@@ -129,13 +129,19 @@ pub fn best_video(adaptive: &[Value], codec: VideoCodec, max_height: u32) -> Opt
         .max_by_key(|f| (crate::mpd::rung(f), n(f, "fps"), n(f, "bitrate")))
 }
 
-/// Best audio of `codec`: non-DRC, the default (original) language track when tracks are labelled,
+/// A DRC (dynamic range compressed) or voice-boost (speech raised, music lowered) copy of an audio
+/// format: YouTube serves both under the original's itag.
+pub fn is_variant(f: &Value) -> bool {
+    f["isDrc"].as_bool().unwrap_or(false) || f["isVb"].as_bool().unwrap_or(false)
+}
+
+/// Best audio of `codec`: not a DRC or voice-boost copy, the default (original) language track when tracks are labelled,
 /// highest bitrate.
 pub fn best_audio(adaptive: &[Value], codec: AudioCodec) -> Option<&Value> {
     let any_default = adaptive.iter().any(|f| f["audioTrack"]["audioIsDefault"].as_bool() == Some(true));
     adaptive
         .iter()
-        .filter(|f| audio_codec(f) == Some(codec) && !f["isDrc"].as_bool().unwrap_or(false))
+        .filter(|f| audio_codec(f) == Some(codec) && !is_variant(f))
         .filter(|f| !any_default || f["audioTrack"]["audioIsDefault"].as_bool() == Some(true))
         .max_by_key(|f| n(f, "bitrate"))
 }
@@ -150,7 +156,7 @@ pub fn best_audio_of_track<'a>(adaptive: &'a [Value], codec: AudioCodec, track: 
     }
     adaptive
         .iter()
-        .filter(|f| audio_codec(f) == Some(codec) && !f["isDrc"].as_bool().unwrap_or(false))
+        .filter(|f| audio_codec(f) == Some(codec) && !is_variant(f))
         .filter(|f| f["audioTrack"]["id"].as_str() == Some(id))
         .max_by_key(|f| n(f, "bitrate"))
 }
@@ -161,7 +167,7 @@ pub fn by_itag_of_track<'a>(adaptive: &'a [Value], itag: i32, track: Option<&str
     track
         .and_then(|id| {
             let mut c: Vec<&Value> = adaptive.iter().filter(|f| f["itag"].as_i64() == Some(itag as i64) && f["audioTrack"]["id"].as_str() == Some(id)).collect();
-            c.sort_by_key(|f| f["isDrc"].as_bool().unwrap_or(false));
+            c.sort_by_key(|f| is_variant(f));
             c.first().copied()
         })
         .or_else(|| by_itag(adaptive, itag))
@@ -172,7 +178,7 @@ pub fn by_itag(adaptive: &[Value], itag: i32) -> Option<&Value> {
     let mut c: Vec<&Value> = adaptive.iter().filter(|f| f["itag"].as_i64() == Some(itag as i64)).collect();
     c.sort_by_key(|f| {
         (
-            f["isDrc"].as_bool().unwrap_or(false),
+            is_variant(f),
             f["audioTrack"]["audioIsDefault"].as_bool() == Some(false),
         )
     });
@@ -191,6 +197,7 @@ mod tests {
             json!({"itag":299,"mimeType":"video/mp4; codecs=\"avc1.64002a\"","height":1080,"fps":60,"bitrate":6000000,"lastModified":"1"}),
             json!({"itag":264,"mimeType":"video/mp4; codecs=\"avc1.640032\"","height":1440,"fps":30,"bitrate":9000000,"lastModified":"1"}),
             json!({"itag":248,"mimeType":"video/webm; codecs=\"vp9\"","height":1080,"fps":30,"bitrate":3000000,"lastModified":"1"}),
+            json!({"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":131000,"isVb":true,"lastModified":"1"}),
             json!({"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130000,"lastModified":"1"}),
             json!({"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130000,"isDrc":true,"lastModified":"1"}),
             json!({"itag":251,"mimeType":"audio/webm; codecs=\"opus\"","bitrate":140000,"lastModified":"1"}),
@@ -200,9 +207,9 @@ mod tests {
         assert!(best_video(&a, VideoCodec::Av1, 1080).is_none());
         let aac = best_audio(&a, AudioCodec::Aac).unwrap();
         assert_eq!(aac["itag"], 140);
-        assert!(aac["isDrc"].is_null());
+        assert!(aac["isDrc"].is_null() && aac["isVb"].is_null());
         assert_eq!(best_audio(&a, AudioCodec::Opus).unwrap()["itag"], 251);
-        assert!(by_itag(&a, 140).unwrap()["isDrc"].is_null());
+        assert!(by_itag(&a, 140).unwrap()["isDrc"].is_null() && by_itag(&a, 140).unwrap()["isVb"].is_null());
         let f = SabrFormat::from_json(&a[0]).unwrap();
         assert_eq!((f.track, f.height, f.id.lmt), (Track::Video, 1080, 1));
     }

@@ -88,10 +88,11 @@ fn usable(f: &Value) -> bool {
     f["url"].is_string() && range(f, "initRange").is_some() && range(f, "indexRange").is_some() && f["mimeType"].as_str().and_then(codecs).is_some()
 }
 
-/// An AAC (MP4) audio format of `audio_track` (`None`: the default track), not the DRC variant.
+/// An AAC (MP4) audio format of `audio_track` (`None`: the default track), not the DRC or voice-boost
+/// variant (copies of the same itag).
 fn audio_of_track(f: &Value, audio_track: Option<&str>) -> bool {
     f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/mp4"))
-        && f["isDrc"].as_bool() != Some(true)
+        && !crate::sabr::formats::is_variant(f)
         && match audio_track {
             Some(id) => f["audioTrack"]["id"].as_str() == Some(id),
             None => f["audioTrack"]["audioIsDefault"].as_bool() != Some(false),
@@ -232,9 +233,12 @@ mod tests {
             f["isDrc"] = json!(drc);
             f
         };
-        let f = [fmt(137, "video/mp4; codecs=\"avc1.640028\"", 1920, 1080), a(140, "en.4", true, false), a(141, "en.4", true, true), a(150, "de.3", false, false)];
+        let mut vb = a(140, "en.4", true, false);
+        vb["isVb"] = json!(true);
+        let f = [fmt(137, "video/mp4; codecs=\"avc1.640028\"", 1920, 1080), vb, a(140, "en.4", true, false), a(141, "en.4", true, true), a(150, "de.3", false, false)];
         let itags = |t: Option<&str>| audio_formats(&f, t).iter().map(|f| f["itag"].as_u64().unwrap()).collect::<Vec<_>>();
         assert_eq!(itags(None), [140]);
+        assert!(audio_formats(&f, None)[0]["isVb"].is_null(), "not the voice-boost copy");
         assert_eq!(itags(Some("de.3")), [150]);
         assert_eq!(itags(Some("xx.9")), [140], "an unknown track is the default one");
         // The manifest offers the same.

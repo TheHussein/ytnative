@@ -218,7 +218,7 @@ fn pick_audio(formats: &[Value]) -> Option<Picked> {
         .filter(|f| {
             f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/mp4"))
                 && f["url"].is_string()
-                && f["isDrc"].as_bool() != Some(true)
+                && !yt_core::sabr::formats::is_variant(f)
                 && f["audioTrack"]["audioIsDefault"].as_bool() != Some(false)
         })
         .max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0))?;

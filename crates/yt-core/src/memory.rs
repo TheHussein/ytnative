@@ -2,7 +2,8 @@
 //! - per-channel playback speed and subtitle language ("remember for this channel"),
 //! - per-video resume position for videos that are not in the account's watch history
 //!   (signed out, history paused, or not yet synced),
-//! - daily watch-time totals.
+//! - daily watch-time totals,
+//! - the cards of the videos with a stored position ("Continue watching" on Home).
 //!
 //! Each map is size-limited and evicts the least recently used entries.
 
@@ -16,6 +17,8 @@ pub const MAX_CHANNEL_SUBTITLES: usize = 300;
 pub const MAX_VIDEO_SPEEDS: usize = 500;
 pub const MAX_POSITIONS: usize = 500;
 pub const MAX_WATCH_DAYS: usize = 90;
+/// Cards kept for "Continue watching" (title, channel, thumbnail of a partly watched video).
+pub const MAX_VIDEOS: usize = 100;
 /// Positions this close to the start are not worth resuming.
 pub const MIN_RESUME_SECS: u64 = 10;
 /// Positions this close to the end count as finished (stored as 0: start over).
@@ -96,6 +99,29 @@ pub struct Position {
     pub duration: u64,
     /// Unix seconds of the last update.
     pub at: u64,
+    /// Watched to the end (`secs` is then 0: start over). Absent in older files, where a 0 can
+    /// also mean "barely started".
+    #[serde(default)]
+    pub done: bool,
+}
+
+impl Position {
+    /// How much of the video was watched here, 1..=100 (100: to the end); `None` when unknown
+    /// (no length, or a position too near the start to count).
+    pub fn percent(&self) -> Option<u8> {
+        if self.done {
+            return Some(100);
+        }
+        if self.duration == 0 || self.secs == 0 {
+            return None;
+        }
+        Some((self.secs * 100 / self.duration).clamp(1, 99) as u8)
+    }
+
+    /// Partly watched: worth continuing.
+    pub fn unfinished(&self) -> bool {
+        !self.done && self.secs > 0 && self.duration > 0
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,6 +138,10 @@ pub struct PlayerMemory {
     /// "YYYY-MM-DD" -> seconds watched that day (UTC).
     #[serde(default)]
     pub watch_time: LruMap<u64>,
+    /// Cards of videos played here (video id -> its card, without the card menu), so a
+    /// "Continue watching" row can show them without asking YouTube.
+    #[serde(default)]
+    pub videos: LruMap<crate::model::Item>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -128,6 +158,7 @@ impl PlayerMemory {
         m.video_speed.trim(MAX_VIDEO_SPEEDS);
         m.positions.trim(MAX_POSITIONS);
         m.watch_time.trim(MAX_WATCH_DAYS);
+        m.videos.trim(MAX_VIDEOS);
         m.path = Some(path.to_path_buf());
         m
     }
@@ -193,11 +224,35 @@ impl PlayerMemory {
         let finished = duration > 0 && secs + END_MARGIN_SECS.min(duration / 10).max(1) >= duration;
         let secs = if secs < MIN_RESUME_SECS || finished { 0 } else { secs };
         let at = crate::fsutil::now_secs();
-        self.positions.insert(video_id, Position { secs, duration, at }, MAX_POSITIONS);
+        self.positions.insert(video_id, Position { secs, duration, at, done: finished }, MAX_POSITIONS);
     }
 
     pub fn forget_position(&mut self, video_id: &str) {
         self.positions.remove(video_id);
+        self.videos.remove(video_id);
+    }
+
+    /// Keeps `item` (a video's card) for "Continue watching"; its menu and progress are dropped.
+    pub fn remember_video(&mut self, item: &crate::model::Item) {
+        if item.id.is_empty() {
+            return;
+        }
+        let it = crate::model::Item { menu: Vec::new(), progress: None, ..item.clone() };
+        self.videos.insert(&item.id, it, MAX_VIDEOS);
+    }
+
+    /// The partly watched videos with a kept card, most recently watched first (at most
+    /// `limit`), each with its progress bar from the stored position.
+    pub fn continue_watching(&self, limit: usize) -> Vec<crate::model::Item> {
+        self.positions
+            .keys()
+            .filter_map(|id| {
+                let p = self.positions.peek(id)?;
+                let it = self.videos.peek(id)?;
+                p.unfinished().then(|| crate::model::Item { progress: p.percent(), ..it.clone() })
+            })
+            .take(limit)
+            .collect()
     }
 
     /// Adds `secs` of playback to today's (UTC) total.
@@ -271,6 +326,45 @@ mod tests {
         }
         assert_eq!(m.positions.len(), MAX_POSITIONS);
         assert_eq!(m.position("live"), None);
+    }
+
+    #[test]
+    fn percent_and_done() {
+        let mut m = PlayerMemory::default();
+        m.set_position("a", 300, 600);
+        assert_eq!(m.positions.peek("a").unwrap().percent(), Some(50));
+        m.set_position("a", 590, 600);
+        let p = *m.positions.peek("a").unwrap();
+        assert!(p.done && p.secs == 0 && !p.unfinished());
+        assert_eq!(p.percent(), Some(100));
+        m.set_position("b", 5, 600); // barely started: no bar
+        assert_eq!(m.positions.peek("b").unwrap().percent(), None);
+        // An older file without `done`.
+        let old: Position = serde_json::from_str(r#"{"secs":0,"duration":600,"at":1}"#).unwrap();
+        assert_eq!(old.percent(), None);
+    }
+
+    #[test]
+    fn continue_watching_order_and_filter() {
+        use crate::model::Item;
+        let mut m = PlayerMemory::default();
+        let card = |id: &str| Item { id: id.into(), title: format!("T {id}"), progress: Some(7), ..Default::default() };
+        for id in ["a", "b", "c", "d"] {
+            m.remember_video(&card(id));
+        }
+        m.set_position("a", 100, 1000);
+        m.set_position("b", 990, 1000); // finished
+        m.set_position("c", 500, 1000);
+        m.set_position("nocard", 500, 1000);
+        m.set_position("d", 2, 1000); // barely started
+        let cw = m.continue_watching(10);
+        let ids: Vec<&str> = cw.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["c", "a"], "most recent first, unfinished with a card only");
+        assert_eq!(cw[0].progress, Some(50));
+        assert_eq!(m.continue_watching(1).len(), 1);
+        m.forget_position("c");
+        assert!(m.videos.peek("c").is_none());
+        assert_eq!(m.continue_watching(10).len(), 1);
     }
 
     #[test]

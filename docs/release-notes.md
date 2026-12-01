@@ -15,3 +15,7 @@
 - New: "Remember position in Subscriptions" (Settings, Interface): Subscriptions opens on the video you last had selected there, with the newer videos loaded above it, as in SmartTube (#38)
 - New: "Video info & chapters" in the menu of a video (hold OK on it) shows its description, stats and chapters without playing it; OK on a chapter starts the video there. It can be hidden or moved on the "Card menu" settings page (#39)
 - Fixed: when YouTube offers a "voice boost" copy of a video's sound (speech raised, music lowered) next to the normal one, ytnative plays the normal sound, as SmartTube does now
+- New: video cards show how much of a video you watched on this TV, as in SmartTube: YouTube's own progress bar where it has one, this TV's where it has none, and right after you stop a video its card shows where you stopped
+- Changed: the progress bar on video cards is red (the accent colour set in the Interface settings) and a little thicker, as in SmartTube
+- Changed: where a video resumes follows SmartTube: where you stopped on this TV, unless YouTube's position (watched on another device) is more than 3% away and newer, for videos longer than 6 minutes
+- New: "Continue watching on Home" (Settings, Interface, off by default) adds a row at the top of Home with the videos you left part way on this TV, the most recent first

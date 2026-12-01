@@ -79,10 +79,22 @@ pub struct Resume {
 /// Videos shorter than this (seconds) are "short" for the resume rule.
 pub const SHORT_SECS: u64 = 300;
 
+/// Videos longer than this (seconds) take YouTube's position over an outdated one of this TV's
+/// (SmartTube's `MUSIC_VIDEO_MAX_DURATION_MS`: YouTube's is unreliable on short clips).
+pub const YOUTUBE_RESUME_MIN_SECS: u64 = 6 * 60;
+/// The two positions this far apart (percent of the length): this TV's is outdated.
+const OUTDATED_PERCENT: f64 = 3.0;
+
 /// Where a video starts (ms), if not at the beginning. `asked`: a start the caller asked for (a
 /// phone's position, a replay's 0), always kept. `stored`: this TV's own record (seconds, video
-/// length in seconds). `card_secs`: the length the video's card shows. `card_point_ms`: YouTube's
-/// watched share on the card, for videos never played here.
+/// length in seconds). `card_secs`: the length the video's card shows. `card_point_ms`: the
+/// position the card's progress bar stands for ([`crate::store::Store::resume_point`]).
+///
+/// As SmartTube's `VideoStateController.restorePosition`: this TV's record, unless it is outdated
+/// (none, or the card's position differs by more than 3% of the length: the video was watched
+/// elsewhere since, as YouTube's progress on a card loaded after it shows); then a long video
+/// starts at the card's position. A card watched here since it loaded shows this TV's position,
+/// so the two agree.
 pub fn resume_start(r: Resume, asked: Option<u64>, stored: Option<(u64, u64)>, card_secs: Option<u64>, live: bool, card_point_ms: Option<u64>) -> Option<u64> {
     if asked.is_some() {
         return asked;
@@ -93,8 +105,21 @@ pub fn resume_start(r: Resume, asked: Option<u64>, stored: Option<(u64, u64)>, c
     if !resume {
         return None;
     }
-    // This TV's own exact record first (0 = start over).
-    stored.map(|(secs, _)| secs * 1000).or(card_point_ms)
+    // Live positions on cards are not reliable (SmartTube ignores them too).
+    let card = card_point_ms.filter(|ms| *ms > 0 && !live);
+    let outdated = match (stored, card, length) {
+        (None, _, _) => true,
+        (Some(_), None, _) | (Some(_), _, None) => false,
+        (Some((secs, _)), Some(ms), Some(len)) => {
+            let len = len.max(1) as f64;
+            ((secs as f64 * 100.0 / len) - (ms as f64 / 10.0 / len)).abs() > OUTDATED_PERCENT
+        }
+    };
+    if outdated && length.is_some_and(|d| d > YOUTUBE_RESUME_MIN_SECS) {
+        return card;
+    }
+    // This TV's own exact record (0 = start over).
+    stored.map(|(secs, _)| secs * 1000)
 }
 
 /// Whether stopping stores the position: only a video that really played (a BACK while it was
@@ -300,11 +325,20 @@ mod tests {
     }
 
     #[test]
-    fn resume_prefers_this_tvs_record_then_youtubes_progress() {
-        assert_eq!(resume_start(ON, None, Some((600, 1200)), None, false, Some(30_000)), Some(600_000));
-        assert_eq!(resume_start(ON, None, Some((0, 1200)), None, false, Some(30_000)), Some(0), "0 = watched to the end here, start over");
-        assert_eq!(resume_start(ON, None, None, Some(1200), false, Some(30_000)), Some(30_000));
+    fn resume_as_smarttube_this_tvs_record_unless_outdated() {
+        // The card agrees (within 3%): this TV's exact position.
+        assert_eq!(resume_start(ON, None, Some((600, 1200)), Some(1200), false, Some(612_000)), Some(600_000));
+        assert_eq!(resume_start(ON, None, Some((600, 1200)), None, false, None), Some(600_000), "no card");
+        // Watched elsewhere since (the card says 75%): YouTube's position.
+        assert_eq!(resume_start(ON, None, Some((600, 1200)), Some(1200), false, Some(900_000)), Some(900_000));
+        assert_eq!(resume_start(ON, None, Some((0, 1200)), Some(1200), false, None), Some(0), "0 = watched to the end here, start over");
+        assert_eq!(resume_start(ON, None, Some((0, 1200)), Some(1200), false, Some(600_000)), Some(600_000), "rewatched elsewhere");
+        // Never played here.
+        assert_eq!(resume_start(ON, None, None, Some(1200), false, Some(300_000)), Some(300_000));
         assert_eq!(resume_start(ON, None, None, Some(1200), false, None), None);
+        // Up to 6 minutes YouTube's position is not taken (SmartTube: unreliable on clips).
+        assert_eq!(resume_start(ON, None, Some((100, 330)), Some(330), false, Some(250_000)), Some(100_000));
+        assert_eq!(resume_start(ON, None, None, Some(330), false, Some(250_000)), None);
     }
 
     #[test]

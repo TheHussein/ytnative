@@ -1698,6 +1698,37 @@ const SCRIM_CORNER_BANDS: usize = 3;
 ///   sum came out brighter than either one alone: a 1–2px light fleck at the corner, which pulsed as
 ///   the focus pop moved the geometry. Splitting the band at the played fraction removes the overlap
 ///   rather than trying to tune around it.
+// ytnative local change: the fill colour is the app's to choose ([`set_resume_fill`]; plx's amber
+// until then), as the app's accent (SmartTube's bar is the theme's red).
+static RESUME_FILL_RGBA: [std::sync::atomic::AtomicU32; 4] = [
+    std::sync::atomic::AtomicU32::new(0xFFFF_FFFF),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+];
+
+/// The resume bar's fill from now on (`None`: [`theme::RESUME_FILL`] again).
+pub fn set_resume_fill(col: Option<[f32; 4]>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match col {
+        Some(c) => {
+            for (a, v) in RESUME_FILL_RGBA.iter().zip(c) {
+                a.store(v.to_bits(), Relaxed);
+            }
+        }
+        None => RESUME_FILL_RGBA[0].store(0xFFFF_FFFF, Relaxed),
+    }
+}
+
+fn resume_fill() -> [f32; 4] {
+    use std::sync::atomic::Ordering::Relaxed;
+    let r = RESUME_FILL_RGBA[0].load(Relaxed);
+    if r == 0xFFFF_FFFF {
+        return theme::RESUME_FILL;
+    }
+    [f32::from_bits(r), f32::from_bits(RESUME_FILL_RGBA[1].load(Relaxed)), f32::from_bits(RESUME_FILL_RGBA[2].load(Relaxed)), f32::from_bits(RESUME_FILL_RGBA[3].load(Relaxed))]
+}
+
 pub fn progress_bar(p: Painter, card: Rect, rad: f32, h: f32, frac: f32) {
     let snap = |y: f32| plx_gfx::gfx::snap(y + p.dy) - p.dy;
     let bottom = card.y + card.h;
@@ -1713,7 +1744,7 @@ pub fn progress_bar(p: Painter, card: Rect, rad: f32, h: f32, frac: f32) {
         .clamp(card.x, right);
     if split > card.x {
         p.clip(Rect::new(card.x, top, split - card.x, bottom - top));
-        p.rrect(card, rad, rad, theme::RESUME_FILL);
+        p.rrect(card, rad, rad, resume_fill());
     }
     if split < right {
         p.clip(Rect::new(split, top, right - split, bottom - top));

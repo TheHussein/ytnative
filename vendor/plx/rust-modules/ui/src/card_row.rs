@@ -2295,6 +2295,14 @@ pub fn draw_credit_label(
     }
 }
 
+static RESUME_BAR_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000); // 1.0
+
+/// The card resume bar's height relative to plx's own (1.0).
+pub fn set_resume_bar_scale(scale: f32) {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    RESUME_BAR_SCALE.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Full-bleed resume bar: the bottom band of the card itself (a poster, and a
 /// `StillFooter::Shelf` still; a Continue Watching still and a strip card bar inside
 /// [`crate::still_footer`] instead). Delegates to
@@ -2304,7 +2312,9 @@ pub fn draw_credit_label(
 pub fn resume_bar(p: Painter, r: Rect, frac: f32, rad: f32) {
     // 5px on a resting poster (and it rides the focus pop): the band's bottom ~1.5px are the card
     // edge's own SDF AA ramp, so a 4px band reads ~2.5px — 5px leaves the mock's ~4px of solid color.
-    let bh = (r.h * 5.0 / 375.0).max(4.0);
+    // ytnative local change: times the app's [`set_resume_bar_scale`] (SmartTube's bar is thicker).
+    let scale = f32::from_bits(RESUME_BAR_SCALE.load(std::sync::atomic::Ordering::Relaxed));
+    let bh = (r.h * 5.0 / 375.0).max(4.0) * scale;
     crate::widgets::progress_bar(p, r, rad, bh, frac);
 }
 

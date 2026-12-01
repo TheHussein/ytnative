@@ -240,6 +240,8 @@ pub struct Feed {
     /// a page that failed for the network loads again by them.
     pub failed_at: u32,
     pub failed_gen: u32,
+    /// The first row is this TV's "Continue watching" (Home only, [`Store::refresh_continue_row`]).
+    pub continue_row: bool,
 }
 
 /// One row (shelf) of a feed: its title, its cards' range in `Feed::cards`, and the token for
@@ -255,7 +257,7 @@ pub struct Row {
 impl Feed {
     /// Several titled rows: show as shelves (Home, topics) rather than one grid.
     pub fn has_rows(&self) -> bool {
-        self.shelves.len() > 1 && self.shelves.iter().filter(|s| !s.title.is_empty()).count() >= 2
+        self.shelves.len() > 1 && (self.continue_row || self.shelves.iter().filter(|s| !s.title.is_empty()).count() >= 2)
     }
 
     /// It failed for the network and is due to load again ([`crate::net::retry_due`]).
@@ -313,6 +315,9 @@ pub struct Store {
     pub watched: yt_core::watched::Watched,
     /// YouTube's own progress of the marked videos' cards, put back by "Mark as unwatched".
     pub youtube_progress: HashMap<String, Option<u8>>,
+    /// This TV's own record of the videos played here (positions, their cards): cards show how
+    /// far a video was watched here, and Home's "Continue watching" row lists the unfinished ones.
+    pub resume: yt_core::memory::PlayerMemory,
     /// Filters of the last search (the filters panel edits these).
     pub search_filters: yt_core::search_filters::Filters,
     pub comments: HashMap<String, Comments>,
@@ -366,7 +371,9 @@ impl Store {
         };
         let mut fresh = Vec::new();
         let channel_items: Vec<Item>;
-        let groups: Vec<(String, Vec<&Item>, Option<String>)> = if *k == FeedKey::Section(Section::Channels) {
+        // "Continue watching" goes first on Home, when it is on and there is something to continue.
+        let continue_items: Vec<Item> = if !append && *k == FeedKey::Section(Section::Home) { self.continue_items() } else { Vec::new() };
+        let mut groups: Vec<(String, Vec<&Item>, Option<String>)> = if *k == FeedKey::Section(Section::Channels) {
             let mut items: Vec<Item> = page
                 .tabs
                 .iter()
@@ -388,6 +395,11 @@ impl Store {
         } else {
             page.shelves.iter().map(|s| (s.title.clone(), s.items.iter().collect(), s.continuation.clone())).collect()
         };
+        let with_continue = !continue_items.is_empty();
+        if with_continue {
+            groups.insert(0, (CONTINUE_WATCHING.to_string(), continue_items.iter().collect(), None));
+        }
+        let mut continue_row = false;
         let base = if append { self.cards(k).len() } else { 0 };
         // Lists rebuilt after an edit on this TV keep their cards' elements, so focus stays on
         // the same video (or list) when the order changes.
@@ -397,14 +409,10 @@ impl Store {
             Default::default()
         };
         let mut rows = Vec::new();
-        for (title, items, continuation) in groups {
+        for (g, (title, items, continuation)) in groups.into_iter().enumerate() {
             let start = fresh.len();
             for it in items {
-                let raw = it.progress;
-                let it = &self.watched.apply(it);
-                if it.progress != raw {
-                    self.youtube_progress.entry(it.id.clone()).or_insert(raw);
-                }
+                let it = &decorate(it, &self.resume, &self.watched, &mut self.youtube_progress);
                 if !seen.insert(it.id.clone()) || !filter.keep(it) {
                     continue;
                 }
@@ -424,6 +432,7 @@ impl Store {
                 });
             }
             if fresh.len() > start {
+                continue_row |= with_continue && g == 0;
                 rows.push(Row { title, range: base + start..base + fresh.len(), continuation, loading: false });
             }
         }
@@ -434,6 +443,7 @@ impl Store {
         } else {
             f.cards = fresh;
             f.shelves = rows;
+            f.continue_row = continue_row;
             if let Some(t) = page.title.clone() {
                 f.title = t;
             }
@@ -469,11 +479,7 @@ impl Store {
         let at = r.range.end;
         let mut fresh = Vec::new();
         for it in items {
-            let raw = it.progress;
-            let it = self.watched.apply(&it);
-            if it.progress != raw {
-                self.youtube_progress.entry(it.id.clone()).or_insert(raw);
-            }
+            let it = decorate(&it, &self.resume, &self.watched, &mut self.youtube_progress);
             if seen.contains(&it.id) || !filter.keep(&it) || fresh.iter().any(|c: &Card| c.item.id == it.id) {
                 continue;
             }
@@ -556,16 +562,104 @@ impl Store {
         self.feeds.values().flat_map(|f| f.cards.iter()).any(|c| c.video_id() == Some(video_id) && c.item.kind == ItemKind::Live)
     }
 
-    /// Where to resume a partly watched video: its card's watched percentage of its duration
-    /// badge. Nothing for unwatched or (nearly) finished videos.
+    /// The position a video's card stands for: its watched percentage of its duration badge.
+    /// Nothing up to 10% (opened and closed at once) or at 100%, as SmartTube's
+    /// `Video.getPositionFromPercentWatched`.
     pub fn resume_point(&self, video_id: &str) -> Option<u64> {
         let card = self.feeds.values().flat_map(|f| f.cards.iter()).find(|c| c.video_id() == Some(video_id))?;
         let pct = card.item.progress? as u64;
-        if !(2..95).contains(&pct) {
+        if !(11..100).contains(&pct) {
             return None;
         }
         let dur = parse_duration(card.item.badge.as_deref()?)?;
         Some(dur * pct / 100)
+    }
+
+    /// The cards of "Continue watching" (nothing while the setting is off).
+    fn continue_items(&self) -> Vec<Item> {
+        if !self.settings.continue_watching_home {
+            return Vec::new();
+        }
+        self.resume.continue_watching(CONTINUE_WATCHING_MAX).into_iter().filter(|it| !self.watched.contains(&it.id)).collect()
+    }
+
+    /// This TV's record changed (`resume`, the watched marks): the cards of `played` (the video
+    /// just watched here) show its new progress, over YouTube's (as SmartTube's
+    /// `VideoStateController` does), and Home's "Continue watching" row is built again in place.
+    pub fn refresh_local_progress(&mut self, played: Option<&str>) {
+        for f in self.feeds.values_mut() {
+            let mut changed = false;
+            for c in f.cards.iter_mut().filter(|c| played.is_some_and(|v| c.item.id == v)) {
+                // Barely started here: no bar, so YouTube's older progress can't win the resume.
+                let p = local_progress(&self.resume, &c.item);
+                if !self.watched.contains(&c.item.id) && c.item.progress != p {
+                    c.item.progress = p;
+                    changed = true;
+                }
+            }
+            if changed {
+                f.gen += 1;
+            }
+        }
+        self.refresh_continue_row();
+    }
+
+    /// Builds Home's "Continue watching" row again (added, replaced or taken away) without
+    /// reloading Home. Its cards keep their elements, so focus stays on the same video.
+    pub fn refresh_continue_row(&mut self) {
+        let home = FeedKey::Section(Section::Home);
+        let items = self.continue_items();
+        let filter = Filter::from(&self.settings, &home);
+        let Some(f) = self.feeds.get(&home) else { return };
+        if f.loading || (f.cards.is_empty() && !f.continue_row) {
+            return;
+        }
+        let old = if f.continue_row { f.shelves[0].range.clone() } else { 0..0 };
+        let reuse: HashMap<String, u32> = f.cards[old.clone()].iter().map(|c| (c.item.id.clone(), c.elem)).collect();
+        let mut fresh: Vec<Card> = Vec::new();
+        for it in &items {
+            let it = decorate(it, &self.resume, &self.watched, &mut self.youtube_progress);
+            if !filter.keep(&it) || fresh.iter().any(|c| c.item.id == it.id) {
+                continue;
+            }
+            let elem = match reuse.get(&it.id) {
+                Some(e) => *e,
+                None => {
+                    self.next_elem += 1;
+                    self.next_elem
+                }
+            };
+            fresh.push(Card { elem, title: it.title.clone(), detail: it.lines.join(" \u{2022} "), thumb: card_thumb(&self.settings, &it), item: it });
+        }
+        let f = self.feeds.get_mut(&home).unwrap();
+        if !f.continue_row && fresh.is_empty() {
+            return;
+        }
+        let n = fresh.len();
+        let delta = n as isize - old.len() as isize;
+        f.cards.splice(old.clone(), fresh);
+        let shift = |r: &mut std::ops::Range<usize>| {
+            r.start = (r.start as isize + delta) as usize;
+            r.end = (r.end as isize + delta) as usize;
+        };
+        if f.continue_row {
+            for r in f.shelves.iter_mut().skip(1) {
+                shift(&mut r.range);
+            }
+            if n == 0 {
+                f.shelves.remove(0);
+                f.continue_row = false;
+            } else {
+                f.shelves[0].range = 0..n;
+            }
+        } else {
+            for r in f.shelves.iter_mut() {
+                shift(&mut r.range);
+            }
+            f.shelves.insert(0, Row { title: CONTINUE_WATCHING.to_string(), range: 0..n, continuation: None, loading: false });
+            f.continue_row = true;
+        }
+        f.gen += 1;
     }
 
     pub fn toast(&mut self, msg: impl Into<String>, now_ms: u32) {
@@ -748,6 +842,37 @@ impl<'a> Filter<'a> {
     }
 }
 
+/// The title of Home's own row of partly watched videos (translated where it is drawn).
+pub const CONTINUE_WATCHING: &str = "Continue watching";
+/// Cards in that row at most.
+const CONTINUE_WATCHING_MAX: usize = 20;
+
+/// How far this TV's record says `it` (a video's card) was watched: 1..=99, or 100 when watched
+/// to the end here. `None` for other cards and videos without a useful record.
+fn local_progress(resume: &yt_core::memory::PlayerMemory, it: &Item) -> Option<u8> {
+    if !matches!(it.kind, ItemKind::Video | ItemKind::Short | ItemKind::Live) || it.id.is_empty() {
+        return None;
+    }
+    resume.positions.peek(&it.id)?.percent()
+}
+
+/// `it` as its card shows it: the videos marked as watched here are full; otherwise YouTube's own
+/// progress, and this TV's only where YouTube sent none (as SmartTube's `VideoGroup` does: YouTube
+/// also knows what was watched on other devices). YouTube's own progress of a marked card is kept
+/// for "Mark as unwatched".
+fn decorate(it: &Item, resume: &yt_core::memory::PlayerMemory, watched: &yt_core::watched::Watched, youtube: &mut HashMap<String, Option<u8>>) -> Item {
+    let mut out = it.clone();
+    if watched.contains(&it.id) {
+        if it.progress != Some(100) {
+            youtube.entry(it.id.clone()).or_insert(it.progress);
+        }
+        out.progress = Some(100);
+    } else if it.progress.is_none() {
+        out.progress = local_progress(resume, it);
+    }
+    out
+}
+
 /// A card's picture: the item's thumbnail, or YouTube's frame from the start / middle / end of
 /// a video ("Thumbnail picture").
 fn card_thumb(s: &Settings, it: &Item) -> String {
@@ -770,6 +895,95 @@ pub fn parse_duration(s: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use yt_core::model::Shelf;
+
+    fn video(id: &str, progress: Option<u8>) -> Item {
+        Item { kind: ItemKind::Video, id: id.into(), title: id.to_uppercase(), progress, ..Default::default() }
+    }
+
+    fn home_page() -> Page {
+        let shelf = |t: &str, ids: &[&str]| Shelf { title: t.into(), items: ids.iter().map(|i| video(i, None)).collect(), ..Default::default() };
+        Page { shelves: vec![shelf("Recommended", &["a", "b", "c"]), shelf("Music", &["d", "e"])], ..Default::default() }
+    }
+
+    fn ids(st: &Store, row: usize) -> Vec<String> {
+        let f = st.feed(&FeedKey::Section(Section::Home)).unwrap();
+        f.cards[f.shelves[row].range.clone()].iter().map(|c| c.item.id.clone()).collect()
+    }
+
+    #[test]
+    fn youtubes_progress_first_then_this_tvs() {
+        let mut st = Store::new(Settings::default());
+        st.resume.set_position("a", 300, 600);
+        st.resume.set_position("b", 595, 600);
+        let mut page = home_page();
+        page.shelves[0].items[0].progress = Some(10);
+        page.shelves[0].items[2].progress = Some(40);
+        st.apply(&FeedKey::Section(Section::Home), page, false);
+        let home = FeedKey::Section(Section::Home);
+        let p: Vec<Option<u8>> = st.cards(&home)[..3].iter().map(|c| c.item.progress).collect();
+        assert_eq!(p, [Some(10), Some(100), Some(40)], "YouTube's wins; this TV's fills in where YouTube sent none");
+        assert!(!st.feed(&home).unwrap().continue_row, "off by default");
+        // Watched here: that card shows this TV's position at once, over YouTube's; the others don't change.
+        st.resume.set_position("c", 150, 600);
+        st.resume.set_position("a", 450, 600);
+        st.refresh_local_progress(Some("c"));
+        assert_eq!(st.cards(&home)[2].item.progress, Some(25));
+        assert_eq!(st.cards(&home)[0].item.progress, Some(10));
+    }
+
+    #[test]
+    fn continue_watching_row_on_home() {
+        let mut s = Settings::default();
+        s.continue_watching_home = true;
+        let mut st = Store::new(s);
+        let home = FeedKey::Section(Section::Home);
+        for id in ["x", "b"] {
+            st.resume.remember_video(&video(id, None));
+        }
+        st.resume.set_position("x", 100, 1000);
+        st.resume.set_position("b", 500, 1000);
+        st.apply(&home, home_page(), false);
+        let f = st.feed(&home).unwrap();
+        assert!(f.continue_row && f.has_rows());
+        assert_eq!(f.shelves[0].title, CONTINUE_WATCHING);
+        assert_eq!(ids(&st, 0), ["b", "x"], "most recent first");
+        assert_eq!(ids(&st, 1), ["a", "c"], "not twice on Home");
+        assert_eq!(st.cards(&home)[0].item.progress, Some(50));
+
+        // A new video watched part way: first in the row, in place; other rows keep their cards.
+        let elem_b = st.cards(&home)[0].elem;
+        st.resume.remember_video(&video("e", None));
+        st.resume.set_position("e", 200, 1000);
+        st.refresh_local_progress(None);
+        assert_eq!(ids(&st, 0), ["e", "b", "x"]);
+        assert_eq!(st.cards(&home)[1].elem, elem_b, "focus stays on the same card");
+        assert_eq!(ids(&st, 1), ["a", "c"]);
+        assert_eq!(ids(&st, 2), ["d", "e"]);
+
+        // Finished ones leave it; marked as watched too.
+        st.resume.set_position("b", 999, 1000);
+        st.watched.set(&["x".into()], true, 1);
+        st.refresh_local_progress(None);
+        assert_eq!(ids(&st, 0), ["e"]);
+
+        // Switched off: the row goes, the other rows stay whole.
+        st.settings.continue_watching_home = false;
+        st.refresh_continue_row();
+        let f = st.feed(&home).unwrap();
+        assert!(!f.continue_row);
+        assert_eq!(f.shelves.len(), 2);
+        assert_eq!(ids(&st, 0), ["a", "c"]);
+        assert_eq!(f.cards.len(), 4);
+
+        // On again: back at the top.
+        st.settings.continue_watching_home = true;
+        st.refresh_continue_row();
+        assert_eq!(ids(&st, 0), ["e"]);
+        assert_eq!(ids(&st, 2), ["d", "e"]);
+    }
+
     #[test]
     fn durations() {
         assert_eq!(super::parse_duration("12:34"), Some(754_000));

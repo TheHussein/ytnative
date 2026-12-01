@@ -473,6 +473,8 @@ pub struct Settings {
     /// Shorts hidden in every list (channel pages and history too).
     pub hide_shorts_everywhere: bool,
     pub hide_watched_home: bool,
+    /// Home starts with a "Continue watching" row: the videos left part way on this TV.
+    pub continue_watching_home: bool,
     pub hide_watched_subscriptions: bool,
     pub hide_upcoming_home: bool,
     pub hide_upcoming_subscriptions: bool,
@@ -651,6 +653,7 @@ impl Default for Settings {
             hide_watched_watch_later: false,
             hide_shorts_everywhere: false,
             hide_watched_home: false,
+            continue_watching_home: false,
             hide_watched_subscriptions: false,
             hide_upcoming_home: false,
             hide_upcoming_subscriptions: false,

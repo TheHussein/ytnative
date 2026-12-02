@@ -21,3 +21,4 @@
 - New: "Continue watching on Home" (Settings, Interface, off by default) adds a row at the top of Home with the videos you left part way on this TV, the most recent first (by TheHussein, #40)
 - Changed: in the SmartTube-style player Up and Down work as in SmartTube: Up shows the controls on the upper row of buttons and Down on the lower one, Up and Down then move between the upper row, the seek bar and the lower row, and Up on the upper row hides the controls again (#42)
 - Fixed: a video played again at a speed other than 1x (on the system player) resumes where you stopped instead of at the beginning: the jump there was sent too early, and some TVs ignored it (#43)
+- Fixed: when the TV's player stops a video part way with "Playing error", ytnative plays it again once from where it stopped, as SmartTube does, instead of showing the error (#25)

@@ -516,6 +516,10 @@ pub struct AppRig {
     /// The video to start again where it was after the TV took the decoder back, for the frame
     /// loop: started once the app is in front again or a key is pressed.
     pub decoder_restart: Option<(String, Option<String>)>,
+    /// The video that has played since it started (a playback error after that is retried), and
+    /// the video already retried once after an error, so a lasting fault ends in the error.
+    played: Option<String>,
+    error_retried: Option<String>,
     /// The video to start again on the system player (refused speed), for the frame loop.
     pub system_restart: Option<(String, Option<String>)>,
     /// The speed that restart keeps, for that video only.
@@ -609,6 +613,8 @@ impl AppRig {
             feed_no_rate: false,
             system_restart: None,
             decoder_restart: None,
+            played: None,
+            error_retried: None,
             restart_rate: None,
             quality_cap: None,
             quality_pick: None,
@@ -1227,6 +1233,31 @@ impl AppRig {
                 self.pending_start = Some((v.clone(), self.player_view.position_ms));
                 self.decoder_restart = Some((v, self.current_playlist.clone()));
             }
+        }
+        // A playback error part way into a video (the TV's player gave up: "Playing error"):
+        // the same video again from where it stopped, once, as SmartTube restarts its player
+        // after an error (#25). One that never played shows its error at once.
+        match &self.player_view.phase {
+            Phase::Playing => {
+                let v = &self.player_view.video_id;
+                if self.error_retried.as_ref().is_some_and(|r| r != v) {
+                    self.error_retried = None;
+                }
+                self.played = Some(v.clone());
+            }
+            Phase::Idle | Phase::Resolving => self.played = None,
+            Phase::Failed(e) => {
+                let v = self.player_view.video_id.clone();
+                let retry = !v.is_empty() && self.played.as_deref() == Some(v.as_str()) && self.error_retried.as_deref() != Some(v.as_str());
+                if retry && self.system_restart.is_none() && self.decoder_restart.is_none() {
+                    crate::log(&format!("playback error at {} ms ({e}): restarting {v} once", self.player_view.position_ms));
+                    self.played = None;
+                    self.error_retried = Some(v.clone());
+                    self.pending_start = Some((v.clone(), self.player_view.position_ms));
+                    self.system_restart = Some((v, self.current_playlist.clone()));
+                }
+            }
+            _ => {}
         }
         self.raw_extras = self.player_view.extras.clone();
         self.player_view.extras = self.shown_extras();

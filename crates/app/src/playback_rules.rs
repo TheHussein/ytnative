@@ -87,7 +87,7 @@ const OUTDATED_PERCENT: f64 = 3.0;
 
 /// Where a video starts (ms), if not at the beginning. `asked`: a start the caller asked for (a
 /// phone's position, a replay's 0), always kept. `stored`: this TV's own record (seconds, video
-/// length in seconds). `card_secs`: the length the video's card shows. `card_point_ms`: the
+/// length in seconds, watched to the end). `card_secs`: the length the video's card shows. `card_point_ms`: the
 /// position the card's progress bar stands for ([`crate::store::Store::resume_point`]).
 ///
 /// As SmartTube's `VideoStateController.restorePosition`: this TV's record, unless it is outdated
@@ -95,11 +95,11 @@ const OUTDATED_PERCENT: f64 = 3.0;
 /// elsewhere since, as YouTube's progress on a card loaded after it shows); then a long video
 /// starts at the card's position. A card watched here since it loaded shows this TV's position,
 /// so the two agree.
-pub fn resume_start(r: Resume, asked: Option<u64>, stored: Option<(u64, u64)>, card_secs: Option<u64>, live: bool, card_point_ms: Option<u64>) -> Option<u64> {
+pub fn resume_start(r: Resume, asked: Option<u64>, stored: Option<(u64, u64, bool)>, card_secs: Option<u64>, live: bool, card_point_ms: Option<u64>) -> Option<u64> {
     if asked.is_some() {
         return asked;
     }
-    let length = stored.map(|(_, d)| d).filter(|d| *d > 0).or(card_secs);
+    let length = stored.map(|(_, d, _)| d).filter(|d| *d > 0).or(card_secs);
     let short = length.is_some_and(|d| d < SHORT_SECS);
     let resume = r.enabled && (r.short_videos || !short) && (r.live || !live);
     if !resume {
@@ -110,16 +110,18 @@ pub fn resume_start(r: Resume, asked: Option<u64>, stored: Option<(u64, u64)>, c
     let outdated = match (stored, card, length) {
         (None, _, _) => true,
         (Some(_), None, _) | (Some(_), _, None) => false,
-        (Some((secs, _)), Some(ms), Some(len)) => {
+        (Some((secs, _, done)), Some(ms), Some(len)) => {
             let len = len.max(1) as f64;
-            ((secs as f64 * 100.0 / len) - (ms as f64 / 10.0 / len)).abs() > OUTDATED_PERCENT
+            // Watched to the end here is 100% (its 0 means "start over"), as SmartTube stores it.
+            let here = if done { 100.0 } else { secs as f64 * 100.0 / len };
+            (here - (ms as f64 / 10.0 / len)).abs() > OUTDATED_PERCENT
         }
     };
     if outdated && length.is_some_and(|d| d > YOUTUBE_RESUME_MIN_SECS) {
         return card;
     }
     // This TV's own exact record (0 = start over).
-    stored.map(|(secs, _)| secs * 1000)
+    stored.map(|(secs, _, _)| secs * 1000)
 }
 
 /// Whether stopping stores the position: only a video that really played (a BACK while it was
@@ -327,32 +329,34 @@ mod tests {
     #[test]
     fn resume_as_smarttube_this_tvs_record_unless_outdated() {
         // The card agrees (within 3%): this TV's exact position.
-        assert_eq!(resume_start(ON, None, Some((600, 1200)), Some(1200), false, Some(612_000)), Some(600_000));
-        assert_eq!(resume_start(ON, None, Some((600, 1200)), None, false, None), Some(600_000), "no card");
+        assert_eq!(resume_start(ON, None, Some((600, 1200, false)), Some(1200), false, Some(612_000)), Some(600_000));
+        assert_eq!(resume_start(ON, None, Some((600, 1200, false)), None, false, None), Some(600_000), "no card");
         // Watched elsewhere since (the card says 75%): YouTube's position.
-        assert_eq!(resume_start(ON, None, Some((600, 1200)), Some(1200), false, Some(900_000)), Some(900_000));
-        assert_eq!(resume_start(ON, None, Some((0, 1200)), Some(1200), false, None), Some(0), "0 = watched to the end here, start over");
-        assert_eq!(resume_start(ON, None, Some((0, 1200)), Some(1200), false, Some(600_000)), Some(600_000), "rewatched elsewhere");
+        assert_eq!(resume_start(ON, None, Some((600, 1200, false)), Some(1200), false, Some(900_000)), Some(900_000));
+        assert_eq!(resume_start(ON, None, Some((0, 1200, true)), Some(1200), false, None), Some(0), "watched to the end here, start over");
+        assert_eq!(resume_start(ON, None, Some((0, 1200, true)), Some(1200), false, Some(1_164_000)), Some(0), "YouTube's 97% agrees with the end");
+        assert_eq!(resume_start(ON, None, Some((0, 1200, true)), Some(1200), false, Some(600_000)), Some(600_000), "rewatched elsewhere");
+        assert_eq!(resume_start(ON, None, Some((0, 1200, false)), Some(1200), false, Some(600_000)), Some(600_000), "barely started here");
         // Never played here.
         assert_eq!(resume_start(ON, None, None, Some(1200), false, Some(300_000)), Some(300_000));
         assert_eq!(resume_start(ON, None, None, Some(1200), false, None), None);
         // Up to 6 minutes YouTube's position is not taken (SmartTube: unreliable on clips).
-        assert_eq!(resume_start(ON, None, Some((100, 330)), Some(330), false, Some(250_000)), Some(100_000));
+        assert_eq!(resume_start(ON, None, Some((100, 330, false)), Some(330), false, Some(250_000)), Some(100_000));
         assert_eq!(resume_start(ON, None, None, Some(330), false, Some(250_000)), None);
     }
 
     #[test]
     fn resume_skips_short_videos_and_live_unless_allowed() {
-        assert_eq!(resume_start(ON, None, Some((100, 200)), None, false, None), None, "under 5 minutes");
+        assert_eq!(resume_start(ON, None, Some((100, 200, false)), None, false, None), None, "under 5 minutes");
         let shorts = Resume { short_videos: true, ..ON };
-        assert_eq!(resume_start(shorts, None, Some((100, 200)), None, false, None), Some(100_000));
+        assert_eq!(resume_start(shorts, None, Some((100, 200, false)), None, false, None), Some(100_000));
         assert_eq!(resume_start(ON, None, None, Some(200), false, Some(50_000)), None, "the card's length counts too");
         let no_live = Resume { live: false, ..ON };
-        assert_eq!(resume_start(no_live, None, Some((600, 1200)), None, true, None), None);
+        assert_eq!(resume_start(no_live, None, Some((600, 1200, false)), None, true, None), None);
         let off = Resume { enabled: false, ..ON };
-        assert_eq!(resume_start(off, None, Some((600, 1200)), None, false, Some(1)), None);
+        assert_eq!(resume_start(off, None, Some((600, 1200, false)), None, false, Some(1)), None);
         assert_eq!(resume_start(off, Some(42), None, None, false, None), Some(42), "an asked start always wins");
-        assert_eq!(resume_start(ON, Some(0), Some((600, 1200)), None, false, None), Some(0), "a replay starts at 0");
+        assert_eq!(resume_start(ON, Some(0), Some((600, 1200, false)), None, false, None), Some(0), "a replay starts at 0");
     }
 
     #[test]

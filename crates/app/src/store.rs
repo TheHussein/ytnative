@@ -856,6 +856,14 @@ fn local_progress(resume: &yt_core::memory::PlayerMemory, it: &Item) -> Option<u
     resume.positions.peek(&it.id)?.percent()
 }
 
+/// The part of a shown card's progress that is YouTube's: none when the bar is this TV's own
+/// (YouTube sent none, see [`decorate`]), which "Mark as unwatched" must not bring back once this
+/// TV's position is forgotten.
+pub fn youtube_part(resume: &yt_core::memory::PlayerMemory, it: &Item) -> Option<u8> {
+    let local = local_progress(resume, it);
+    it.progress.filter(|p| local != Some(*p))
+}
+
 /// `it` as its card shows it: the videos marked as watched here are full; otherwise YouTube's own
 /// progress, and this TV's only where YouTube sent none (as SmartTube's `VideoGroup` does: YouTube
 /// also knows what was watched on other devices). YouTube's own progress of a marked card is kept
@@ -931,6 +939,10 @@ mod tests {
         st.refresh_local_progress(Some("c"));
         assert_eq!(st.cards(&home)[2].item.progress, Some(25));
         assert_eq!(st.cards(&home)[0].item.progress, Some(10));
+        // What "Mark as watched" keeps for "Mark as unwatched": YouTube's bar, not this TV's.
+        assert_eq!(youtube_part(&st.resume, &st.cards(&home)[0].item), Some(10));
+        assert_eq!(youtube_part(&st.resume, &st.cards(&home)[1].item), None);
+        assert_eq!(youtube_part(&st.resume, &st.cards(&home)[2].item), None);
     }
 
     #[test]

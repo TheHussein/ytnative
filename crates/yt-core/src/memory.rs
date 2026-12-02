@@ -140,10 +140,21 @@ pub struct PlayerMemory {
     pub watch_time: LruMap<u64>,
     /// Cards of videos played here (video id -> its card, without the card menu), so a
     /// "Continue watching" row can show them without asking YouTube.
-    #[serde(default)]
+    /// A card that no longer reads (the card format changed) is dropped alone, not the whole file.
+    #[serde(default, deserialize_with = "lenient_cards")]
     pub videos: LruMap<crate::model::Item>,
     #[serde(skip)]
     path: Option<PathBuf>,
+}
+
+/// The kept cards, leaving out any that no longer read (see [`PlayerMemory::videos`]).
+fn lenient_cards<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LruMap<crate::model::Item>, D::Error> {
+    let raw: Vec<(String, serde_json::Value)> = match serde::Deserialize::deserialize(d) {
+        Ok(v) => v,
+        Err(_) => return Ok(LruMap::default()),
+    };
+    let entries = raw.into_iter().filter_map(|(id, v)| serde_json::from_value(v).ok().map(|it| (id, it))).collect();
+    Ok(LruMap { entries })
 }
 
 impl PlayerMemory {
@@ -326,6 +337,16 @@ mod tests {
         }
         assert_eq!(m.positions.len(), MAX_POSITIONS);
         assert_eq!(m.position("live"), None);
+    }
+
+    #[test]
+    fn a_card_that_no_longer_reads_is_dropped_alone() {
+        let j = r#"{"positions":[["v",{"secs":100,"duration":600,"at":1}]],"videos":[["v",{"kind":"Video","id":"v","title":"T","lines":[],"channel":null,"thumbnail":null,"badge":null,"progress":null,"endpoint":null}],["w",{"kind":"NoSuchKind","id":"w"}]]}"#;
+        let m: PlayerMemory = serde_json::from_str(j).unwrap();
+        assert_eq!(m.positions.peek("v").unwrap().secs, 100);
+        assert!(m.videos.peek("v").is_some() && m.videos.peek("w").is_none());
+        let m: PlayerMemory = serde_json::from_str(r#"{"videos":"garbage"}"#).unwrap();
+        assert!(m.videos.peek("v").is_none());
     }
 
     #[test]

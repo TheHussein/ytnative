@@ -2224,7 +2224,7 @@ impl Rig<YtHost> for AppRig {
                 self.pending_rate = (!crate::playback_rules::is_normal(speed)).then_some(speed);
                 self.current_playlist = playlist.clone();
                 // Resume: not for short videos (under 5 minutes) or live streams unless allowed.
-                let stored = memory.positions.peek(&video_id).map(|p| (p.secs, p.duration));
+                let stored = memory.positions.peek(&video_id).map(|p| (p.secs, p.duration, p.done));
                 let rules = crate::playback_rules::Resume { enabled: s.resume_playback, short_videos: s.resume_short_videos, live: s.resume_live };
                 let asked = self.pending_start.take().filter(|(v, _)| *v == video_id).map(|(_, ms)| ms);
                 let card_secs = self.store.card_duration_ms(&video_id).map(|ms| ms / 1000);
@@ -2359,7 +2359,9 @@ impl Rig<YtHost> for AppRig {
                 for f in store.feeds.values_mut() {
                     for c in f.cards.iter_mut().filter(|c| ids.contains(&c.item.id)) {
                         if watched {
-                            store.youtube_progress.entry(c.item.id.clone()).or_insert(c.item.progress);
+                            // YouTube's own progress only: a bar from this TV's record goes with it.
+                            let own = crate::store::youtube_part(&store.resume, &c.item);
+                            store.youtube_progress.entry(c.item.id.clone()).or_insert(own);
                             c.item.progress = Some(100);
                         } else {
                             c.item.progress = store.youtube_progress.get(&c.item.id).copied().flatten();

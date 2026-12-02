@@ -157,6 +157,9 @@ pub struct Status {
     pub loudness_db: Option<f32>,
     /// A seek on its way: its target and when it was asked for (see [`Status::report_position`]).
     pub seek_hold: Option<(u64, std::time::Instant)>,
+    /// The system player: the viewer paused (a pause the player reports without one is its own,
+    /// see [`Status::report_paused`]).
+    pub pause_asked: bool,
 }
 
 /// How long a seek's target is shown at most while the player gets there.
@@ -164,7 +167,29 @@ const SEEK_HOLD: std::time::Duration = std::time::Duration::from_secs(4);
 /// A report this far past a seek's target still counts as the seek landing (on a later keyframe).
 const SEEK_LANDING_MS: u64 = 2000;
 
+/// The system player pausing on its own this close to the end (at 1x; more at higher speeds) has
+/// reached the end.
+const END_PAUSE_MS: u64 = 2000;
+
 impl Status {
+    /// The system player plays.
+    pub fn report_playing(&mut self) {
+        self.phase = Phase::Playing;
+        self.pause_asked = false;
+    }
+
+    /// The system player paused. At speeds other than 1x it can pause at the end of the video
+    /// instead of reporting the end, or report the pause after the end (#41): a pause the viewer
+    /// did not ask for at the end is the end, and the end stays the end.
+    pub fn report_paused(&mut self) {
+        if self.phase == Phase::Ended {
+            return;
+        }
+        let margin = (END_PAUSE_MS as f32 * self.rate.max(1.0)) as u64;
+        let at_end = !self.live && self.duration_ms > 0 && self.position_ms + margin >= self.duration_ms;
+        self.phase = if at_end && !self.pause_asked { Phase::Ended } else { Phase::Paused };
+    }
+
     /// A seek to `to_ms` starts: the position (the knob on the seek bar) shows the target at once
     /// and holds it while the player gets there.
     pub fn begin_seek(&mut self, to_ms: u64) {
@@ -433,7 +458,12 @@ impl Player {
         }
         let Some(luna) = self.luna else { return };
         let Some(mid) = self.media_id.lock().unwrap().clone() else { return };
-        let paused = self.status.lock().unwrap().phase == Phase::Paused;
+        let paused = {
+            let mut s = self.status.lock().unwrap();
+            let paused = s.phase == Phase::Paused;
+            s.pause_asked = !paused;
+            paused
+        };
         let method = if paused { "play" } else { "pause" };
         let payload = format!(r#"{{"mediaId":{}}}"#, json_str(&mid));
         let _ = plx_base::task::spawn("media", move || {
@@ -763,9 +793,9 @@ fn on_event(status: &Mutex<Status>, msg: &str) {
     if let Some(t) = v["currentTime"]["currentTime"].as_u64() {
         s.report_position(t);
     } else if v.get("playing").is_some() {
-        s.phase = Phase::Playing;
+        s.report_playing();
     } else if v.get("paused").is_some() {
-        s.phase = Phase::Paused;
+        s.report_paused();
     } else if v.get("endOfStream").is_some() {
         s.phase = Phase::Ended;
     } else if let Some(vi) = v.get("videoInfo") {
@@ -1075,5 +1105,32 @@ mod seek_hold_tests {
         s.report_position(51_200); // landed on a later keyframe
         assert_eq!(s.position_ms, 51_200);
         assert!(s.seek_hold.is_none());
+    }
+
+    #[test]
+    fn the_system_player_pausing_at_the_end_is_the_end() {
+        use super::Phase;
+        let at = |pos: u64, rate: f32, asked: bool| {
+            let mut s = Status { phase: Phase::Playing, position_ms: pos, duration_ms: 600_000, rate, pause_asked: asked, ..Default::default() };
+            s.report_paused();
+            s.phase
+        };
+        // At 1.5x the player pauses at the end instead of ending (#41).
+        assert_eq!(at(598_500, 1.5, false), Phase::Ended);
+        assert_eq!(at(597_500, 1.5, false), Phase::Ended);
+        assert_eq!(at(597_500, 1.0, false), Phase::Paused);
+        // The viewer pausing there, or anywhere before it, is a pause.
+        assert_eq!(at(599_000, 1.5, true), Phase::Paused);
+        assert_eq!(at(300_000, 1.5, false), Phase::Paused);
+        // The end reported, then a pause: still the end; playing again clears the viewer's pause.
+        let mut s = Status { phase: Phase::Ended, position_ms: 100_000, duration_ms: 600_000, pause_asked: true, ..Default::default() };
+        s.report_paused();
+        assert_eq!(s.phase, Phase::Ended);
+        s.report_playing();
+        assert!(s.phase == Phase::Playing && !s.pause_asked);
+        // A live stream has no end to reach.
+        let mut s = Status { phase: Phase::Playing, live: true, position_ms: 599_900, duration_ms: 600_000, ..Default::default() };
+        s.report_paused();
+        assert_eq!(s.phase, Phase::Paused);
     }
 }

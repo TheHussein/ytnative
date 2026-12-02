@@ -765,9 +765,12 @@ fn run(
             let r = luna.call("luna://com.webos.media/seek", &format!(r#"{{"mediaId":{},"position":{ms}}}"#, json_str(&mid)));
             crate::log(&format!("player: start at {ms} ms ({why}) -> {r}"));
         };
+        // The status already holds `ms` (set above for a BACK before the first position event),
+        // so only a position the pipeline reported, one away from it, tells that it plays: a
+        // test for any position sent the seek at once, and the C3 started from 0:00 (#43).
         let playing = || {
             let s = status.lock().unwrap();
-            s.phase == Phase::Playing || s.position_ms > 0
+            s.phase == Phase::Playing || s.position_ms != ms
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while live() && !playing() && std::time::Instant::now() < deadline {
@@ -778,6 +781,11 @@ fn run(
         }
         seek("playing");
         std::thread::sleep(std::time::Duration::from_secs(2));
+        // Still exactly `ms`: no position reported yet; wait a little longer for one.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while live() && status.lock().unwrap().position_ms == ms && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         let at = status.lock().unwrap().position_ms;
         if live() && at + 5_000 < ms {
             seek("again");

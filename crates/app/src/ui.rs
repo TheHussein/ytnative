@@ -494,7 +494,13 @@ pub fn set_accent(name: &str) {
         _ => 0,
     };
     ACCENT_IDX.store(i, std::sync::atomic::Ordering::Relaxed);
+    // Cards' watched bars in the accent (red by default), a little taller than plx's, as SmartTube's.
+    plx_ui::widgets::set_resume_fill(Some(accent()));
+    plx_ui::card_row::set_resume_bar_scale(RESUME_BAR_SCALE);
 }
+
+/// Card progress bars this much taller than plx's (about 6px on a resting card).
+const RESUME_BAR_SCALE: f32 = 1.5;
 pub const PANEL: [f32; 4] = [0.06, 0.06, 0.08, 0.92];
 pub const ROW_FOCUS: [f32; 4] = [1.0, 1.0, 1.0, 0.16];
 pub const SCRIM: [f32; 4] = [0.0, 0.0, 0.0, 0.62];

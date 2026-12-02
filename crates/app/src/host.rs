@@ -635,6 +635,7 @@ impl AppRig {
         };
         rig.store.local = yt_core::local_playlists::Store::load();
         rig.store.watched = yt_core::watched::Watched::load();
+        rig.store.resume = yt_core::memory::PlayerMemory::load();
         rig.store.subs_position = std::fs::read_to_string(yt_core::paths::data_file(SUBS_POSITION_FILE))
             .ok()
             .map(|s| s.trim().to_string())
@@ -2260,7 +2261,14 @@ impl Rig<YtHost> for AppRig {
                 if crate::playback_rules::keeps_position(&v.video_id, v.duration_ms, played, v.live, self.store.settings.resume_live, self.history_for(&v.video_id)) {
                     let mut m = yt_core::memory::PlayerMemory::load();
                     m.set_position(&v.video_id, v.position_ms / 1000, v.duration_ms / 1000);
+                    // Its card, for "Continue watching": the one it was started from, or one
+                    // made from what the player knows (an autoplay pick, a phone's video).
+                    let card = self.store.feeds.values().flat_map(|f| f.cards.iter()).find(|c| c.video_id() == Some(v.video_id.as_str())).map(|c| c.item.clone());
+                    m.remember_video(&card.unwrap_or_else(|| player_card(v)));
                     let _ = m.save();
+                    // Cards show how far it was watched, and Home's row has it first.
+                    self.store.resume = m;
+                    self.store.refresh_local_progress(Some(&v.video_id));
                 }
                 self.player.stop();
                 self.restore_global_subtitles();
@@ -2364,6 +2372,17 @@ impl Rig<YtHost> for AppRig {
                         store.youtube_progress.remove(id);
                     }
                 }
+                // Either way this TV's own position goes: watched leaves "Continue watching",
+                // unwatched starts over without a bar.
+                let mut m = yt_core::memory::PlayerMemory::load();
+                if ids.iter().any(|id| m.positions.peek(id).is_some()) {
+                    for id in &ids {
+                        m.forget_position(id);
+                    }
+                    let _ = m.save();
+                }
+                self.store.resume = m;
+                self.store.refresh_local_progress(None);
                 // Watched also goes to the account's YouTube history, as in SmartTube (#29);
                 // unwatched stays on this TV, as there.
                 if watched && self.store.settings.watch_history != "off" {
@@ -2390,8 +2409,13 @@ impl Rig<YtHost> for AppRig {
                 let searches = self.store.settings.search_history;
                 let audio_only = self.store.settings.audio_only;
                 let recommendations = crate::recommended::wanted(&self.store.settings);
+                let continue_row = self.store.settings.continue_watching_home;
                 f(&mut self.store.settings);
                 self.save_settings();
+                // "Continue watching on Home" shows or takes away its row at once.
+                if self.store.settings.continue_watching_home != continue_row {
+                    self.store.refresh_continue_row();
+                }
                 // "Search history" switched off forgets the searches made so far. (Done here, not
                 // in the option's change: the settings screen runs that on copies.)
                 if searches && !self.store.settings.search_history {
@@ -2643,5 +2667,24 @@ impl Rig<YtHost> for AppRig {
     }
     fn back_at_root(&mut self) {
         plx_platform::tv::home::go_home()
+    }
+}
+
+/// A card for the video playing, made from what the player knows (for "Continue watching" when
+/// it was not started from a card).
+fn player_card(v: &PlayerView) -> yt_core::model::Item {
+    use yt_core::model::{Endpoint, Item, ItemKind};
+    let secs = v.duration_ms / 1000;
+    let badge = if secs >= 3600 { format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60) } else { format!("{}:{:02}", secs / 60, secs % 60) };
+    Item {
+        kind: ItemKind::Video,
+        id: v.video_id.clone(),
+        title: v.title.clone(),
+        lines: if v.author.is_empty() { Vec::new() } else { vec![v.author.clone()] },
+        channel: (!v.author.is_empty()).then(|| v.author.clone()),
+        thumbnail: Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", v.video_id)),
+        badge: (secs > 0).then_some(badge),
+        endpoint: Some(Endpoint::Watch { video_id: v.video_id.clone(), playlist_id: None, params: None }),
+        ..Default::default()
     }
 }

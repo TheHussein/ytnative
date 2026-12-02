@@ -81,10 +81,11 @@ pub struct PlayerScreen {
     /// YouTube style: where each control was drawn last frame (pointer hits), and the seek bar.
     yt_rects: Vec<(usize, Rect)>,
     yt_bar: Rect,
-    /// SmartTube style: the lower row's button the focus last went up from to the seek bar, where
-    /// Down from the bar goes back to. Up on the bar hides the controls, as it always did (Up
-    /// shows them, Up again hides them).
-    osd_mem: usize,
+    /// SmartTube style: the button each row had when the focus went from it to the seek bar
+    /// (upper, lower), where Up / Down from the bar go back to. As in SmartTube, Up opens the
+    /// hidden controls on the upper row and Down on the lower one (#42); Up on the upper row hides
+    /// them, so Up shows them and Up again hides them.
+    osd_mem: (usize, usize),
     /// SmartTube style: seeking from the bar shows only the bar and the times (and the storyboard
     /// frame), as SmartTube's compact mode does, until another key than the seek keys is pressed.
     compact: bool,
@@ -120,7 +121,7 @@ impl PlayerScreen {
             back_swallow_up: false,
             yt_rects: Vec::new(),
             yt_bar: Rect::new(0.0, 0.0, 0.0, 0.0),
-            osd_mem: OSD_ROW_B,
+            osd_mem: (OSD_PLAY, OSD_ROW_B),
             compact: false,
             seek_run: None,
             seek_repeat: false,
@@ -948,7 +949,10 @@ impl Machine<YtHost> for PlayerScreen {
                         Key::Right => self.osd_sel = Some((sel + 1).min(row.end - 1)),
                         // The seek bar lies between the two rows, as in SmartTube: Down from the
                         // upper row and Up from the lower one go to it.
-                        Key::Down if sel < OSD_ROW_B => self.osd_sel = None,
+                        Key::Down if sel < OSD_ROW_B => {
+                            self.osd_mem.0 = sel;
+                            self.osd_sel = None;
+                        }
                         Key::Down => {
                             // Below the lower row: the playlist, the suggestions.
                             self.enter_rows(cx);
@@ -964,7 +968,7 @@ impl Machine<YtHost> for PlayerScreen {
                         }
                         Key::Up | Key::Back => {
                             if sel >= OSD_ROW_B {
-                                self.osd_mem = sel;
+                                self.osd_mem.1 = sel;
                             }
                             self.osd_sel = None;
                         }
@@ -1080,6 +1084,14 @@ impl Machine<YtHost> for PlayerScreen {
                         self.step_queue(if *key == Key::Up { -1 } else { 1 }, cx, fx);
                         Handled::Yes
                     }
+                    (Key::Up, _) if !yt_style(cx) => {
+                        // SmartTube style: Up on the seek bar goes to the upper row of buttons,
+                        // and Up on hidden controls shows them there, starting on play/pause
+                        // (SmartTube shows them and moves up from the bar at once, #42).
+                        self.osd_sel = Some(if self.hud { self.osd_mem.0 } else { OSD_PLAY });
+                        self.show_hud(cx, fx);
+                        Handled::Yes
+                    }
                     (Key::Up, _) => {
                         // Up shows / hides the on-screen controls.
                         if self.hud {
@@ -1104,9 +1116,10 @@ impl Machine<YtHost> for PlayerScreen {
                         self.show_hud(cx, fx);
                         Handled::Yes
                     }
-                    (Key::Down, _) if self.hud && !yt_style(cx) => {
-                        // SmartTube style, on the seek bar: down to the lower row of buttons.
-                        self.osd_sel = Some(self.osd_mem);
+                    (Key::Down, _) if !yt_style(cx) => {
+                        // SmartTube style, on the seek bar: down to the lower row of buttons; on
+                        // hidden controls: shown on the lower row, at its first button (#42).
+                        self.osd_sel = Some(if self.hud { self.osd_mem.1 } else { OSD_ROW_B });
                         self.show_hud(cx, fx);
                         Handled::Yes
                     }

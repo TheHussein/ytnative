@@ -19,3 +19,4 @@
 - New: video cards show how much of a video you watched on this TV, as in SmartTube: YouTube's own progress bar where it has one, this TV's where it has none, and right after you stop a video its card shows where you stopped (by TheHussein, #40)
 - Changed: where a video resumes follows SmartTube: where you stopped on this TV, unless YouTube's position (watched on another device since) is more than 3% away, for videos longer than 6 minutes (#40)
 - New: "Continue watching on Home" (Settings, Interface, off by default) adds a row at the top of Home with the videos you left part way on this TV, the most recent first (by TheHussein, #40)
+- Changed: in the SmartTube-style player Up and Down work as in SmartTube: Up shows the controls on the upper row of buttons and Down on the lower one, Up and Down then move between the upper row, the seek bar and the lower row, and Up on the upper row hides the controls again (#42)

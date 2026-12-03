@@ -15,6 +15,8 @@ pub struct Lang {
     pub ago: &'static [Ago],
     pub watching: &'static [&'static str],
     pub streamed: &'static [&'static str],
+    /// The words around a view count, as YouTube writes them (not [`norm`]alized), longest first.
+    pub views: &'static [&'static str],
     pub later: &'static str,
     pub liked: &'static str,
 }
@@ -101,6 +103,42 @@ impl Lang {
     pub fn is_watching(&self, line: &str) -> bool {
         let l = norm(line);
         self.watching.iter().any(|w| l.contains(w))
+    }
+
+    /// A view count's number without its words: "320 M" from "320 M megtekintés", "3.2억" from
+    /// "조회수 3.2억회". `None` for a `part` (one "•"-separated piece of a card line) that is not a
+    /// view count. The app writes English for its own feed ("1.2K views"), so English is tried too.
+    pub fn views_number(&self, part: &str) -> Option<String> {
+        if !part.chars().any(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let en = if self.hl == "en" { None } else { get("en") };
+        for words in std::iter::once(self.views).chain(en.map(|l| l.views)) {
+            // A word of a spaced script must stand alone ("view" is not cut out of "Preview 2");
+            // CJK, Hangul and Thai write the words against the number ("3.2억회").
+            let spaced = |c: Option<char>| c.is_some_and(|c| c.is_alphabetic() && (c as u32) < 0x0530);
+            let mut rest = part.to_string();
+            for w in words.iter() {
+                let found = rest.match_indices(w).map(|(at, _)| at).find(|&at| {
+                    !spaced(rest[..at].chars().next_back()) && !spaced(rest[at + w.len()..].chars().next())
+                });
+                if let Some(at) = found {
+                    rest.replace_range(at..at + w.len(), " ");
+                }
+            }
+            if rest != part {
+                // The number keeps its own spacing (a no-break space before "M"); only the room the
+                // words left goes.
+                let mut n = rest.trim().to_string();
+                while n.contains("  ") {
+                    n = n.replace("  ", " ");
+                }
+                // What is left is the number and at most its short unit ("Mio.", "ล้าน", "M de").
+                let unit = n.chars().filter(|c| c.is_alphabetic()).count();
+                return (n.chars().any(|c| c.is_ascii_digit()) && unit <= 6).then_some(n);
+            }
+        }
+        None
     }
 
     /// A past live stream's age ("Streamed 2 days ago", "2 yıl önce yayınlandı"): the marker
@@ -245,5 +283,78 @@ mod tests {
         assert_eq!(get("hy").unwrap().month("ապր"), Some(4));
         assert_eq!(get("fr").unwrap().month("juil."), Some(7));
         assert_eq!(get("fr").unwrap().month("juin"), Some(6));
+    }
+
+    #[test]
+    fn view_counts_lose_their_words() {
+        // YouTube's own lines, one per language (ytcli search, December 2026).
+        let seen = [
+            ("en", "320M views"),
+            ("hu", "320\u{a0}M megtekintés"),
+            ("de", "320\u{a0}Mio. Aufrufe"),
+            ("es", "320\u{a0}M de visualizaciones"),
+            ("fr", "320\u{a0}M de vues"),
+            ("ru", "320\u{a0}млн просмотров"),
+            ("it", "320\u{a0}Mln di visualizzazioni"),
+            ("pl", "320\u{a0}mln wyświetleń"),
+            ("pt", "320\u{a0}mi de visualizações"),
+            ("nl", "320\u{a0}mln. weergaven"),
+            ("tr", "320\u{a0}Mn görüntüleme"),
+            ("uk", "320\u{a0}млн переглядів"),
+            ("cs", "320\u{a0}mil. zhlédnutí"),
+            ("sk", "320\u{a0}mil. zhliadnutí"),
+            ("sl", "320\u{a0}mio. ogledov"),
+            ("hr", "320\u{a0}mil. pregleda"),
+            ("sr", "320\u{a0}мил. прегледа"),
+            ("ro", "320\u{a0}mil. de vizionări"),
+            ("bg", "320\u{a0}млн. показвания"),
+            ("el", "320\u{a0}εκ. προβολές"),
+            ("lt", "320\u{a0}mln. peržiūrų"),
+            ("lv", "320\u{a0}milj.\u{a0}skatījumu"),
+            ("et", "320\u{a0}mln vaatamist"),
+            ("fi", "320\u{a0}milj. katselukertaa"),
+            ("sv", "320\u{a0}mn visningar"),
+            ("no", "320\u{a0}mill. avspillinger"),
+            ("da", "320\u{a0}mio. visninger"),
+            ("ca", "320\u{a0}M de visualitzacions"),
+            ("gl", "320\u{a0}M reproducións"),
+            ("sq", "320\u{a0}mln shikime"),
+            ("az", "320\u{a0}mln baxış"),
+            ("hy", "320\u{a0}մլն դիտում"),
+            ("ka", "320\u{a0}მლნ. ნახვა"),
+            ("ar", "320\u{a0}مليون مشاهدة"),
+            ("iw", "\u{202b}320M\u{200f}\u{202c} צפיות"),
+            ("fa", "\u{200f}320\u{a0}میلیون بازدید"),
+            ("hi", "32\u{a0}क\u{970} व\u{94d}य\u{942}"),
+            ("te", "32\u{a0}క\u{c4b}ట\u{c4d}ల\u{c41} వ\u{c40}క\u{c4d}షణల\u{c41}"),
+            ("th", "การด\u{e39} 320 ล\u{e49}าน คร\u{e31}\u{e49}ง"),
+            ("vi", "320\u{a0}Tr lượt xem"),
+            ("id", "320\u{a0}jt x ditonton"),
+            ("ms", "320J tontonan"),
+            ("ja", "3.2億回視聴"),
+            ("ko", "조회수 3.2억회"),
+            ("zh-CN", "3.2亿次观看"),
+            ("zh-TW", "觀看次數\u{ff1a}3.2億次"),
+        ];
+        for (hl, part) in seen {
+            let n = get(hl).unwrap().views_number(part).unwrap_or_else(|| panic!("{hl}: {part:?}"));
+            assert!(n.contains('2') && n.chars().count() < part.chars().count(), "{hl}: {part:?} -> {n:?}");
+        }
+        let n = |hl: &str, part: &str| get(hl).unwrap().views_number(part);
+        assert_eq!(n("en", "320M views").as_deref(), Some("320M"));
+        assert_eq!(n("en", "1 view").as_deref(), Some("1"));
+        assert_eq!(n("hu", "320\u{a0}M megtekintés").as_deref(), Some("320\u{a0}M"));
+        assert_eq!(n("es", "320\u{a0}M de visualizaciones").as_deref(), Some("320\u{a0}M"));
+        assert_eq!(n("ko", "조회수 3.2억회").as_deref(), Some("3.2억"));
+        assert_eq!(n("zh-TW", "觀看次數\u{ff1a}3.2億次").as_deref(), Some("3.2億"));
+        assert_eq!(n("th", "การด\u{e39} 320 ล\u{e49}าน คร\u{e31}\u{e49}ง").as_deref(), Some("320 ล\u{e49}าน"));
+        // The app's own feed writes English whatever the language.
+        assert_eq!(n("hu", "1.2K views").as_deref(), Some("1.2K"));
+        // Not view counts.
+        assert_eq!(n("en", "Preview 2"), None);
+        assert_eq!(n("en", "50 videos"), None);
+        assert_eq!(n("en", "9898 watching"), None);
+        assert_eq!(n("en", "No views"), None);
+        assert_eq!(n("en", "Billy Joel"), None);
     }
 }

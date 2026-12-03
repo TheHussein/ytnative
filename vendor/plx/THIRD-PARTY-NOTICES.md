@@ -263,7 +263,8 @@ The font declares **no Reserved Font Name**, so the family name "Noto Emoji" is 
 second cmap entry in the Private Use Area (U+E000 onward) pointing at the same glyph, because
 SDL2_ttf before 2.0.18 cannot address a glyph above U+FFFF; and the OFL licence description added
 to the name table (ID 13). **No codepoint was removed.** The recipe is `tools/cut-noto-emoji.py`,
-which pins the input by sha256.
+which pins the input by sha256. ytnative then redrew one glyph, the eye (U+1F441 and its twin
+U+E171), as a plain outline eye with a solid pupil (`tools/simple-eye.py` in ytnative).
 
 *Why it ships:* it is the emoji link of the application's font fallback chain, so an emoji in a
 library or title name draws instead of an empty box.

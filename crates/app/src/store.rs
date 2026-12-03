@@ -426,7 +426,7 @@ impl Store {
                 fresh.push(Card {
                     elem,
                     title: it.title.clone(),
-                    detail: it.lines.join(" \u{2022} "),
+                    detail: card_detail(it),
                     thumb: card_thumb(&self.settings, it),
                     item: it.clone(),
                 });
@@ -487,7 +487,7 @@ impl Store {
             fresh.push(Card {
                 elem: self.next_elem,
                 title: it.title.clone(),
-                detail: it.lines.join(" \u{2022} "),
+                detail: card_detail(&it),
                 thumb: card_thumb(&self.settings, &it),
                 item: it,
             });
@@ -629,7 +629,7 @@ impl Store {
                     self.next_elem
                 }
             };
-            fresh.push(Card { elem, title: it.title.clone(), detail: it.lines.join(" \u{2022} "), thumb: card_thumb(&self.settings, &it), item: it });
+            fresh.push(Card { elem, title: it.title.clone(), detail: card_detail(&it), thumb: card_thumb(&self.settings, &it), item: it });
         }
         let f = self.feeds.get_mut(&home).unwrap();
         if !f.continue_row && fresh.is_empty() {
@@ -883,6 +883,24 @@ fn decorate(it: &Item, resume: &yt_core::memory::PlayerMemory, watched: &yt_core
 
 /// A card's picture: the item's thumbnail, or YouTube's frame from the start / middle / end of
 /// a video ("Thumbnail picture").
+/// A card's line under its title: the item's lines, one "•" apart, with a video's view count
+/// written as an eye and its number ("Desh • 👁 24M • 3 months ago"): the words ("views",
+/// "megtekintés", ...) were the longest part of a line that is often cut short.
+fn card_detail(it: &Item) -> String {
+    use yt_core::model::ItemKind as K;
+    let counts = !matches!(it.kind, K::Channel | K::Playlist | K::Mix);
+    let lang = yt_core::lang_data::current();
+    it.lines
+        .iter()
+        .flat_map(|l| l.split(" \u{2022} "))
+        .map(|part| match lang.views_number(part).filter(|_| counts) {
+            Some(n) => format!("\u{1F441} {n}"),
+            None => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" \u{2022} ")
+}
+
 fn card_thumb(s: &Settings, it: &Item) -> String {
     let t = it.thumbnail.clone().unwrap_or_default();
     if it.kind == ItemKind::Video {

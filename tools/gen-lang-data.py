@@ -44,6 +44,32 @@ WATCHING = {
     'zh-CN': ['正在观看'], 'zh-TW': ['正在觀看'],
 }
 
+# The words around a video's view count ("320 M megtekintés", "조회수 3.2억회"), exactly as YouTube
+# writes them (case kept: they are cut out of the line, which keeps the number's own unit), longest
+# first. From YouTube's answers (ytcli with YTCLI_HL, December 2026), plus the singular forms.
+VIEWS = {
+    'en': ['views', 'view'], 'hu': ['megtekintés'], 'de': ['Aufrufe', 'Aufruf'],
+    'es': ['de visualizaciones', 'visualizaciones', 'visualización'], 'fr': ['de vues', 'vues', 'vue'],
+    'ru': ['просмотров', 'просмотра', 'просмотр'],
+    'it': ['di visualizzazioni', 'visualizzazioni', 'visualizzazione'],
+    'pl': ['wyświetleń', 'wyświetlenia', 'wyświetlenie'],
+    'pt': ['de visualizações', 'visualizações', 'visualização'], 'nl': ['weergaven', 'weergave'],
+    'tr': ['görüntüleme'], 'uk': ['переглядів', 'перегляди', 'перегляд'], 'cs': ['zhlédnutí'],
+    'sk': ['zhliadnutí', 'zhliadnutia', 'zhliadnutie'], 'sl': ['ogledov', 'ogledi', 'ogleda', 'ogled'],
+    'hr': ['pregleda', 'pregled'], 'sr': ['прегледа', 'преглед'],
+    'ro': ['de vizionări', 'vizionări', 'vizionare'], 'bg': ['показвания', 'показване'],
+    'el': ['προβολές', 'προβολή'], 'lt': ['peržiūrų', 'peržiūros', 'peržiūra'],
+    'lv': ['skatījumu', 'skatījumi', 'skatījums'], 'et': ['vaatamist', 'vaatamine'],
+    'fi': ['katselukertaa', 'katselukerta'], 'sv': ['visningar', 'visning'],
+    'no': ['avspillinger', 'avspilling'], 'da': ['visninger', 'visning'],
+    'ca': ['de visualitzacions', 'visualitzacions', 'visualització'], 'gl': ['reproducións', 'reprodución'],
+    'sq': ['shikime', 'shikim'], 'az': ['baxış'], 'hy': ['դիտում'], 'ka': ['ნახვა'],
+    'ar': ['مشاهدات', 'مشاهدة'], 'iw': ['צפיות', 'צפייה'], 'fa': ['بازدید'], 'hi': ['व्यू'],
+    'te': ['వీక్షణలు', 'వీక్షణ'], 'th': ['การดู', 'ครั้ง'], 'vi': ['lượt xem'],
+    'id': ['x ditonton', 'ditonton'], 'ms': ['tontonan'], 'ja': ['回視聴'], 'ko': ['조회수', '회'],
+    'zh-CN': ['次观看'], 'zh-TW': ['觀看次數：', '觀看次數', '次'],
+}
+
 # The words that turn an age into a past live stream's ("Streamed 2 days ago"), lower case.
 STREAMED = {
     'en': ['streamed'], 'hu': ['streamelve'], 'de': ['gestreamt'], 'es': ['emitido'],
@@ -162,6 +188,7 @@ def gen_core():
         out.append('        ],')
         out.append(f'        watching: {rs_list(WATCHING[hl])},')
         out.append(f'        streamed: {rs_list(STREAMED[hl])},')
+        out.append(f'        views: {rs_list(VIEWS[hl])},')
         out.append(f'        later: {rs(norm(later))},')
         out.append(f'        liked: {rs(norm(liked))},')
         out.append('    },')

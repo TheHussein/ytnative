@@ -550,7 +550,9 @@ impl Machine<YtHost> for BrowseScreen {
                     }
                     None => {}
                 }
-                return Handled::Yes;
+                // On to the rows below: a section of shelves builds its new rows from the event
+                // it gets, and without one the switched-to page stayed empty until the next
+                // event came along, seconds later when the app was idle.
             }
             ScreenEvent::Timer(T_BACK) => {
                 let on_nav = cx.focus.current.is_some_and(|k| k.entry == self.entry && k.elem >= NAV_BASE);

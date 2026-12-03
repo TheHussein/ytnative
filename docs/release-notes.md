@@ -1,2 +1,3 @@
 - Fixed: the rows on the main screen no longer give a small jump of the titles and channel names when a scroll stops
 - Video cards show the view count as an eye and the number (👁 24M) instead of the word "views", so the line under the title is cut less often
+- Fixed: moving through the sidebar with the keys shows Home and Library at once when you stop on them, instead of after a few seconds

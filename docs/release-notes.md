@@ -1,0 +1,1 @@
+- Fixed: the rows on the main screen no longer give a small jump of the titles and channel names when a scroll stops

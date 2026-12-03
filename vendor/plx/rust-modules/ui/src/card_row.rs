@@ -403,7 +403,8 @@ impl CardRow {
             } else {
                 1.0
             };
-            sp.step(target, sty.k_scale, dt);
+            // A pop edge moves `w * scale / 2`: at least `TAIL_SPEED` px/s at the end of its travel.
+            step_brisk(sp, target, sty.k_scale, dt, 2.0 * TAIL_SPEED / sty.w, 2.0 * TAIL_PX / sty.w);
             // A cell the focus has left comes to EXACT rest. `step` stalls it one ulp above 1.0 and
             // `park` never runs while the row holds focus on another cell, so a row walked by a held
             // key left every visited card at an `f` of 1e-6: the focus program, never the resting split.
@@ -426,7 +427,7 @@ impl CardRow {
         if let Some(fc) = focused {
             if n > 0 && !self.free {
                 let target = self.scroll_target(fc, n, sty);
-                self.scroll_x.step(target, sty.k_scroll, dt);
+                step_brisk(&mut self.scroll_x, target, sty.k_scroll, dt, TAIL_SPEED, TAIL_PX);
                 // ytnative: put a scroll the idle gate already counts as stopped (within a quarter
                 // pixel) exactly on its target in that same frame. Left there, the gate stops
                 // presenting while the row is still a fraction of a pixel short, and the next
@@ -521,7 +522,7 @@ impl CardRow {
         if n == 0 {
             return 0.0;
         }
-        self.scroll_x.pos - self.scroll_target(focused, n, sty)
+        self.scroll_x() - self.scroll_target(focused, n, sty)
     }
     /// The scroll offset [`scroll_into_view`] wants for `focused` — what `update` steers the
     /// spring to and `settle_lag` measures the live offset against.
@@ -545,9 +546,14 @@ impl CardRow {
             1.0
         }
     }
+    /// The row's scroll as it is DRAWN: the spring's position on whole pixels (`gfx::snap`).
+    /// ytnative: text is snapped to whole pixels (`gfx::snap`) and the cards were not, so in the
+    /// slow tail of a glide the cards crept on by fractions while every caption stepped a whole
+    /// pixel at a time; its last step came when the row already looked still, a small jump of all
+    /// the text just as the scroll stopped. On whole pixels the cards and their text move as one.
     #[inline]
     pub fn scroll_x(&self) -> f32 {
-        self.scroll_x.pos
+        plx_gfx::gfx::snap(self.scroll_x.pos)
     }
     /// Read-only witness for the finite hero/grid device scene. A retained offset
     /// must have a stationary shelf spring while the dive runs.
@@ -1833,6 +1839,40 @@ const LEAD_REST_EPS: f32 = 0.01;
 /// Air kept between a label block and the PANEL's edge (or a band the screen reserves there).
 /// A label belongs to its card, not to the safe area: it is never moved toward the safe frame.
 const EDGE_PAD: f32 = 16.0;
+
+/// ytnative: the slowest a row's scroll or a card's pop edge travels in the last [`TAIL_PX`] of a
+/// move, px/s (a pixel a frame at 60 Hz). Rows are drawn on whole pixels, and a critically damped
+/// spring creeps the last pixel or two exponentially: its last 1 px step came some five frames
+/// after the one before, when the row already looked still, a click into place. From the point the
+/// spring itself is that slow, it goes on at this speed instead and arrives a pixel a frame.
+const TAIL_SPEED: f32 = 60.0;
+/// How near its target a spring may be for [`TAIL_SPEED`] to apply, px.
+const TAIL_PX: f32 = 8.0;
+
+/// [`Spring::step`], but in its last `tail` units toward `target` never slower than `min_speed`
+/// units/s. A spring still heading away from its target (a reversed move) is left to the spring.
+fn step_brisk(sp: &mut Spring, target: f32, k: f32, dt: f32, min_speed: f32, tail: f32) {
+    let before = sp.pos;
+    sp.step(target, k, dt);
+    let dir = (target - before).signum();
+    if target == before {
+        return;
+    }
+    let (left, moved, least) = ((target - sp.pos) * dir, (sp.pos - before) * dir, min_speed * dt);
+    if left <= 0.0 || left > tail || moved < 0.0 || moved >= least {
+        return;
+    }
+    if left <= least - moved {
+        sp.jump(target);
+    } else {
+        sp.pos += dir * (least - moved);
+        // No faster than a critically damped spring can stop from where it now is (`w * left`):
+        // more, and it overshot the target and came back.
+        let left = (target - sp.pos) * dir;
+        sp.vel = dir * sp.vel.abs().min(k.sqrt() * left);
+        plx_machine::idle::note_motion();
+    }
+}
 
 /// The horizontal room a label block may use, in the painter's space — see [`anchor_label`].
 #[derive(Clone, Copy, Debug, PartialEq)]

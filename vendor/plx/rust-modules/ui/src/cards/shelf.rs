@@ -997,7 +997,16 @@ impl Shelf {
             return;
         }
         let unscrolled = self.slot(i, src.len(), SectionFrame { y: at.y - pr.dy(), ..at }, 0.0);
-        let rect = unscrolled.scaled(s);
+        // ytnative: the card on whole screen pixels, as its text is (`gfx::snap`). Grown or shrunk
+        // by its focus pop by fractions of a pixel, the picture crept on while its captions and
+        // badges stepped a whole pixel at a time, and their last step came as the card settled:
+        // a small click into place. Every card, the one focus left as well as the focused one.
+        let rect = {
+            let r = unscrolled.scaled(s);
+            let (dx, dy, snap) = (pr.dx(), pr.dy(), plx_gfx::gfx::snap);
+            let (x0, y0) = (snap(r.x + dx), snap(r.y + dy));
+            Rect::new(x0 - dx, y0 - dy, snap(r.x + r.w + dx) - x0, snap(r.y + r.h + dy) - y0)
+        };
         // an arriving card fades in
         let pr = match self.landing.alpha(src.len(), i) {
             a if a < 1.0 => pr.alpha(a),

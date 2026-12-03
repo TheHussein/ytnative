@@ -84,6 +84,19 @@ thread_local! {
     static ROWS_DRAWN: std::cell::RefCell<Vec<(f32, f32, f32, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// `r` (in `p`'s space) with its edges on whole screen pixels. Text is drawn on whole pixels
+/// (`gfx::snap`); a caption panel or a badge that follows a card's focus pop by fractions of a
+/// pixel left its text behind and the text caught up a pixel at a time, the last step a small
+/// jump just as the card settled. On whole pixels the panel, the badge and their text move as one.
+fn whole(p: Painter, r: Rect) -> Rect {
+    // The translate only: `to_screen().0` also carries a painter's pop scale.
+    let s = p.to_screen(r).1;
+    let (dx, dy) = (s.x - r.x, s.y - r.y);
+    let snap = plx_gfx::gfx::snap;
+    let (x0, y0) = (snap(s.x), snap(s.y));
+    Rect::new(x0 - dx, y0 - dy, snap(s.x + s.w) - x0, snap(s.y + s.h) - y0)
+}
+
 fn note_card(r: Rect) {
     ROWS_DRAWN.with(|v| {
         let mut v = v.borrow_mut();
@@ -129,6 +142,7 @@ pub fn draw_focused_caption(p: Painter, m: &dyn plx_machine::machine::Measure, _
     if !titles_under() {
         return;
     }
+    let r = whole(p, r);
     const SIZE: i32 = 24;
     let panel = Rect::new(r.x, r.y + r.h + PANEL_GAP, r.w, PANEL_H);
     fill(p, panel, PANEL_RAD, PANEL_FOCUS);
@@ -759,7 +773,8 @@ impl CardSource<YtHost> for CardsSrc<'_> {
                 FOCUSED_CAPTION.with(|f| *f.borrow_mut() = Some((screen, w0, c.title.clone(), c.detail.clone())));
                 return self.badge(p, i, tile);
             }
-            let panel = Rect::new(r.x, r.y + r.h + PANEL_GAP, r.w, PANEL_H);
+            let s = whole(p, r);
+            let panel = Rect::new(s.x, s.y + s.h + PANEL_GAP, s.w, PANEL_H);
             fill(p, panel, PANEL_RAD, PANEL_IDLE);
             let (x, y) = (panel.x + PANEL_PAD, panel.y + 12.0);
             // Wrapping measures a title word by word; done once per (card, width), not per frame
@@ -815,7 +830,7 @@ impl CardsSrc<'_> {
     /// Duration / LIVE badge in the bottom-right corner of the thumbnail.
     fn badge(&self, p: Painter, i: usize, tile: &plx_ui::cards::Tile) {
         if let Some(b) = &self.cards[i].item.badge {
-            let r = tile.rect;
+            let r = whole(p, tile.rect);
             let w = 14.0 * b.chars().count() as f32 + 20.0;
             let badge = Rect::new(r.x + r.w - w - 10.0, r.y + r.h - 44.0, w, 34.0);
             let live = matches!(self.cards[i].item.kind, yt_core::model::ItemKind::Live);
@@ -824,7 +839,7 @@ impl CardsSrc<'_> {
         }
         // Members only: a star and the words in the bottom-left corner.
         if self.cards[i].item.members_only {
-            let r = tile.rect;
+            let r = whole(p, tile.rect);
             let label = crate::i18n::tr("Members only");
             let w = 13.5 * label.chars().count() as f32 + 62.0;
             // A small card (or a long translation) leaves room for the star alone, clear of the

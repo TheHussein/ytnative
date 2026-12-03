@@ -3,9 +3,10 @@
 # release and CI passed on it. A release can still be made by hand at any time by pushing a
 # `vX.Y.Z` tag (release.yml), or by running this workflow from the Actions tab.
 #
-# Release notes: docs/release-notes.md when it was changed since the last release (it is kept
-# up to date with the changes, as bullets starting with New:, Fixed: or Changed:); otherwise the
-# titles of the commits since then.
+# Release notes: docs/release-notes.md when it was changed since the last release and is not
+# empty (it is kept up to date with the changes, as bullets starting with New:, Fixed: or
+# Changed:); otherwise the titles of the commits since then. Once the release is tagged, the file
+# is emptied on main, so the next release lists only what came after this one.
 name: daily release
 
 on:
@@ -73,7 +74,7 @@ jobs:
           print(info['version'])
           PY
           )
-          if git diff --quiet "$LAST" HEAD -- docs/release-notes.md; then
+          if git diff --quiet "$LAST" HEAD -- docs/release-notes.md || ! grep -q '[^[:space:]]' docs/release-notes.md; then
             # Not written for this release: the commits' titles.
             git log --format='- %s' --no-merges "$LAST"..HEAD | grep -v -E '^- Release [0-9]' > docs/release-notes.md || true
           fi
@@ -83,6 +84,10 @@ jobs:
           git add crates/app/pkg/appinfo.json docs/release-notes.md
           git commit -m "Release $ver"
           git tag -a "v$ver" -m "ytnative $ver"
+          # The tag keeps these notes (release.yml reads them from it); main starts the next ones.
+          : > docs/release-notes.md
+          git add docs/release-notes.md
+          git commit -m "Release notes: emptied after $ver"
           git push origin HEAD:main "v$ver"
           echo "tag=v$ver" >> "$GITHUB_OUTPUT"
 

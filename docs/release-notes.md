@@ -1,0 +1,1 @@
+- Fixed: the "System" interface language follows the TV's menu language on webOS 4 too, where it stayed English

@@ -87,6 +87,22 @@ pub fn ls2_pump() {
 
 fn nothing() {}
 
+/// The TV's menu language from its settings service, for the "System" interface language. webOS
+/// 4 starts an app without `LANG`, which was all "System" read, so it stayed English there (#44).
+/// Asked once at start on a thread of its own, so a slow bus holds the start back 800 ms at most.
+fn system_locale() -> plx_platform::tv::LocaleReply {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = crate::ls2::Luna::wide(plx_base::paths::app_id())
+            .map(|l| l.call("luna://com.webos.settingsservice/getSystemSettings", r#"{"keys":["localeInfo"]}"#));
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(800)) {
+        Ok(Ok(raw)) => plx_platform::tv::LocaleReply::Reply(raw),
+        _ => plx_platform::tv::LocaleReply::Unavailable,
+    }
+}
+
 /// Our `tv::Port`: the window/surface/bus entries are ours, Home comes from plx's webOS glue, the
 /// rest (Plex storage, Starfish feed sink, toasts) stays at the library's no-op defaults.
 pub static PORT: plx_platform::tv::Port = plx_platform::tv::Port {
@@ -96,7 +112,7 @@ pub static PORT: plx_platform::tv::Port = plx_platform::tv::Port {
     seal: |_| None,
     open: |_| None,
     remove: |_, _| {},
-    system_locale: || plx_platform::tv::LocaleReply::NoPlatform,
+    system_locale,
     sound_output: || plx_platform::tv::sound::Reply::NoPlatform,
     go_home: plx_platform::webos::go_home,
     poll_home: plx_platform::webos::poll_home,

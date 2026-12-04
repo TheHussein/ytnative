@@ -188,6 +188,8 @@ pub struct BrowseScreen {
     reveal_ticks: u8,
     /// The last `Store::subs_seek` request handled ("Remember position in Subscriptions", #38).
     subs_seek_seen: u32,
+    /// `Store::groups_rev` this screen last saw.
+    groups_rev_seen: u32,
 }
 
 fn nav_items(cx: &Cx<'_, YtHost>) -> Vec<NavItem> {
@@ -239,6 +241,7 @@ impl BrowseScreen {
             covered_gen: 0,
             reveal_ticks: 0,
             subs_seek_seen: store.subs_seek.0,
+            groups_rev_seen: store.groups_rev,
         }
     }
 
@@ -384,6 +387,22 @@ impl BrowseScreen {
         }
     }
 
+    /// Signed out, Channels lists the local groups' channels: a group changed (a channel added
+    /// from a card's menu, a group deleted), so that list loads again.
+    fn reload_group_channels(&mut self, cx: &Cx<'_, YtHost>, fx: &mut Effects<'_, YtHost>) {
+        let rev = cx.views.store.groups_rev;
+        if rev == self.groups_rev_seen {
+            return;
+        }
+        self.groups_rev_seen = rev;
+        // A group on screen that was deleted: back to the section.
+        self.leave_missing_section(cx, fx);
+        let key = FeedKey::Section(Section::Channels);
+        if !cx.views.store.signed_in && cx.views.store.feed(&key).is_some() {
+            fx.push(Fx::App(YtFx::Load(key)));
+        }
+    }
+
     fn rows_mode(&self, cx: &Cx<'_, YtHost>) -> bool {
         cx.views.store.feed(&self.key()).is_some_and(|f| f.has_rows())
     }
@@ -411,6 +430,7 @@ impl Machine<YtHost> for BrowseScreen {
         }
         let items = nav_items(cx);
         self.apply_subs_seek(cx, fx);
+        self.reload_group_channels(cx, fx);
         if let ScreenEvent::Input(plx_machine::machine::InputEvent {
             kind: plx_machine::machine::InputKind::Key { key: plx_machine::machine::Key::Up | plx_machine::machine::Key::Down, edge, .. }, ..
         }) = ev {
@@ -446,7 +466,8 @@ impl Machine<YtHost> for BrowseScreen {
         if let ScreenEvent::Input(plx_machine::machine::InputEvent {
             kind: plx_machine::machine::InputKind::Key { key: plx_machine::machine::Key::Back, edge, .. }, ..
         }) = ev {
-            let on_nav = cx.focus.current.is_some_and(|k| k.entry == self.entry && k.elem >= NAV_BASE);
+            // Focus parked on the hidden sidebar (a page with no cards) is not on it: BACK opens it.
+            let on_nav = self.nav_open.get() && cx.focus.current.is_some_and(|k| k.entry == self.entry && k.elem >= NAV_BASE);
             if on_nav {
                 // BACK twice on the sidebar leaves the app; once only warns.
                 if *edge == plx_machine::machine::Edge::Down {
@@ -483,8 +504,8 @@ impl Machine<YtHost> for BrowseScreen {
         }
         match ev {
             ScreenEvent::Mount => {
-                if !cx.views.store.signed_in {
-                    fx.push(Fx::Nav(NavOp::Push(YtArg::SignIn)));
+                if !cx.views.store.signed_in && cx.views.store.settings.ask_sign_in {
+                    fx.push(Fx::Nav(NavOp::Push(YtArg::SignInPrompt)));
                 }
                 if cx.views.store.feed(&self.key()).is_none() {
                     fx.push(Fx::App(YtFx::Load(self.key())));
@@ -567,11 +588,12 @@ impl Machine<YtHost> for BrowseScreen {
             // Hold OK on a section: its menu (refresh, rename, move, hide), as in SmartTube.
             ScreenEvent::PressHold(_) if cx.focus.current.is_some_and(|k| k.entry == self.entry && k.elem >= NAV_BASE) => {
                 let e = cx.focus.current.unwrap().elem;
-                if let Some(NavItem::Section(s)) = self.nav.index(e, items.len()).map(|i| items[i].clone()) {
-                    fx.push(Fx::Nav(NavOp::Present(YtArg::SectionMenu(s.key().to_string()))));
-                    return Handled::Yes;
+                match self.nav.index(e, items.len()).map(|i| items[i].clone()) {
+                    Some(NavItem::Section(s)) => fx.push(Fx::Nav(NavOp::Present(YtArg::SectionMenu(s.key().to_string())))),
+                    Some(NavItem::Group(id, _)) => fx.push(Fx::Nav(NavOp::Present(YtArg::GroupMenu(id)))),
+                    _ => return Handled::No,
                 }
-                return Handled::No;
+                return Handled::Yes;
             }
             ScreenEvent::Activate(e) if *e >= NAV_BASE => {
                 if let Some(i) = self.nav.index(*e, items.len()) {
@@ -801,7 +823,12 @@ impl Screen<YtHost> for BrowseScreen {
                 view.record_stops(f);
             }
         } else if src.cards.is_empty() {
-            common::empty_state(p, f.measure, feed, common::empty_text(&self.key()), Rect::new(LEFT, 150.0, 1920.0 - 2.0 * LEFT, 800.0), cx.views.now_ms);
+            let empty = if self.key() == FeedKey::Section(Section::Channels) && !cx.views.store.signed_in {
+                ("No channels yet", "Hold OK on a channel and choose Add to a new group to list it here.")
+            } else {
+                common::empty_text(&self.key())
+            };
+            common::empty_state(p, f.measure, feed, empty, Rect::new(LEFT, 150.0, 1920.0 - 2.0 * LEFT, 800.0), cx.views.now_ms);
         } else {
             ui::reset_focused_caption();
             self.grid.draw(f, p, &src);

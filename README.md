@@ -76,7 +76,9 @@ Root is not required.
 - Any GPU: the app links only the generic `libGLESv2`, loads EGL at runtime and falls back where
   an extension or shader precision is missing (developed on Mali; other GPUs are untested).
 - A Google account is optional: sign in with a code from **Settings > Account & about** to get
-  your Home, Subscriptions, History, playlists and notifications.
+  your Home, Subscriptions, History, playlists and notifications. Without one, "Use without an
+  account" stops the sign-in screen at start, channel groups (RSS) give a subscription feed, and
+  Channels lists the groups' channels one by one.
 
 ## Features
 
@@ -86,7 +88,8 @@ Everything SmartTube users expect, rebuilt for webOS:
 - Home, Subscriptions, Shorts, Channels, History, Library/playlists, My videos, Notifications,
   Music, Gaming, News, Podcasts, Live, Movies, Sports, Kids (YouTube Kids), pinned
   playlists/channels, channel groups and search (on-screen keyboard, suggestions, filters, search
-  history). Each sidebar section can be shown, hidden, moved and renamed (hold OK on it).
+  history). Each sidebar section can be shown, hidden, moved and renamed (hold OK on it), and a
+  channel group renamed or deleted the same way.
 - Mark as watched (a video, or a channel's loaded videos), Share as a QR code, original
   (untranslated) titles.
 - Hidden sidebar that slides in from the leftmost tile or with BACK; a section opens with OK or a

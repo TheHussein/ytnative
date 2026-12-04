@@ -48,12 +48,16 @@ pub enum YtArg {
     Player { video_id: String, playlist: Option<String> },
     Settings(SettingsPage),
     SignIn,
+    /// The sign-in screen opened at start while signed out: it also offers to stop asking.
+    SignInPrompt,
     /// Context menu for a card (by elem).
     Menu(u32),
     /// The same menu for one of the playing video's suggestions (by video id).
     SuggestionMenu(String),
     /// A sidebar section's menu (hold OK on it): refresh, rename, move, hide (by section key).
     SectionMenu(String),
+    /// A local channel group's menu in the sidebar (hold OK on it): rename, delete (group id).
+    GroupMenu(String),
     /// "Share": a YouTube address as a QR code (url, title).
     Share(String, String),
     /// Player options panel.
@@ -103,6 +107,7 @@ impl ScreenArg for YtArg {
             YtArg::Player { .. } => 4,
             YtArg::Settings(_) => 5,
             YtArg::SignIn => 6,
+            YtArg::SignInPrompt => 40,
             YtArg::Menu(_) => 7,
             YtArg::PlayerMenu => 8,
             YtArg::Accounts => 9,
@@ -120,6 +125,7 @@ impl ScreenArg for YtArg {
             YtArg::NameEntry(_) => 18,
             YtArg::SuggestionMenu(_) => 19,
             YtArg::SectionMenu(_) => 36,
+            YtArg::GroupMenu(_) => 41,
             YtArg::Share(..) => 37,
             YtArg::UpdatePrompt => 20,
             YtArg::ProblemReport => 33,
@@ -167,6 +173,8 @@ pub enum NamePurpose {
     SettingsSearch(String),
     /// A new name for a sidebar section: (section key, current name).
     RenameSection(String, String),
+    /// A new name for a local channel group: (group id, current name).
+    RenameGroup(String, String),
 }
 
 /// Changes to the playlists on this TV (made at once on the main thread, saved in the
@@ -212,6 +220,8 @@ pub enum UserAction {
     /// Add a channel to a local group (None = a new group named after the channel).
     AddToGroup { group_id: Option<String>, channel_id: String, title: String, icon: Option<String> },
     RemoveGroup(String),
+    /// A local channel group's new name: (group id, name).
+    RenameGroup(String, String),
     /// Import channel groups from NewPipe / Grayjay / PocketTube files on USB storage.
     ImportGroups,
     Backup,
@@ -373,9 +383,11 @@ impl Mounter<YtHost> for Mount {
             }
             YtArg::Settings(page) => Box::new(screens::settings::SettingsScreen::new(entry, *page)),
             YtArg::SignIn => Box::new(screens::signin::SignInScreen::new(entry)),
+            YtArg::SignInPrompt => Box::new(screens::signin::SignInScreen::at_start(entry)),
             YtArg::Menu(elem) => Box::new(screens::menu::MenuScreen::card(entry, *elem, cx)),
             YtArg::SuggestionMenu(video_id) => Box::new(screens::menu::MenuScreen::suggestion(entry, video_id, cx)),
             YtArg::SectionMenu(key) => Box::new(screens::menu::MenuScreen::section(entry, key, cx)),
+            YtArg::GroupMenu(id) => Box::new(screens::menu::MenuScreen::group(entry, id, cx)),
             YtArg::PlayerMenu => Box::new(screens::menu::MenuScreen::player(entry, cx)),
             YtArg::SpeedMenu => Box::new(screens::menu::MenuScreen::speeds(entry, cx)),
             YtArg::SubtitleMenu => Box::new(screens::menu::MenuScreen::subtitles(entry, cx)),
@@ -665,6 +677,7 @@ impl AppRig {
     pub fn refresh_groups(&mut self) {
         let st = yt_core::channel_groups::Store::load();
         self.store.groups = st.groups.iter().map(|g| (g.id.clone(), g.title.clone())).collect();
+        self.store.groups_rev = self.store.groups_rev.wrapping_add(1);
     }
 
     /// Re-reads the account list (cheap: one small JSON file).
@@ -1899,6 +1912,12 @@ fn run_action(session: &Mutex<Option<yt_core::session::Session>>, a: &UserAction
             st.save()?;
             Ok::<_, anyhow::Error>("Group removed".to_string())
         })(),
+        UserAction::RenameGroup(id, title) => (|| {
+            let mut st = yt_core::channel_groups::Store::load();
+            st.rename(id, title);
+            st.save()?;
+            Ok::<_, anyhow::Error>(crate::i18n::tr("Renamed to \u{201C}{}\u{201D}").replace("{}", title))
+        })(),
         UserAction::ImportGroups => (|| {
             let mut st = yt_core::channel_groups::Store::load();
             let (mut groups, mut chans, mut files) = (0, 0, 0);
@@ -2078,6 +2097,27 @@ pub fn take_reset(g: &mut Option<yt_core::session::Session>) {
     }
 }
 
+/// The channels of the local channel groups, each once, as the Channels section lists a signed-in
+/// viewer's subscriptions: for browsing them one by one without an account (#45).
+fn group_channels_page() -> yt_core::model::Page {
+    use yt_core::model::{Endpoint, Page, Tab};
+    let st = yt_core::channel_groups::Store::load();
+    let mut seen = std::collections::HashSet::new();
+    let tabs = st
+        .groups
+        .iter()
+        .flat_map(|g| g.channels.iter())
+        .filter(|c| seen.insert(c.id.clone()))
+        .map(|c| Tab {
+            title: if c.title.trim().is_empty() { c.id.clone() } else { c.title.clone() },
+            thumbnail: c.icon.clone(),
+            selected: false,
+            endpoint: Some(Endpoint::Browse { browse_id: c.id.clone(), params: None }),
+        })
+        .collect();
+    Page { tabs, ..Default::default() }
+}
+
 fn load_page(session: &Mutex<Option<yt_core::session::Session>>, epoch: u64, key: &FeedKey, continuation: Option<String>) -> Work {
     let r = with_session(session, |s| match (&continuation, key) {
         (c, FeedKey::Section(Section::Notifications)) => s.notifications(c.as_deref()),
@@ -2087,6 +2127,8 @@ fn load_page(session: &Mutex<Option<yt_core::session::Session>>, epoch: u64, key
         // A playlist's page goes on past YouTube's first 15 through the playlist panel.
         (Some(c), _) if yt_core::playlist::is_panel_token(c) => s.playlist_page_more(c),
         (Some(c), k) => s.more(k.endpoint(), c),
+        // Signed out: the channels of the local channel groups (#45).
+        (None, FeedKey::Section(Section::Channels)) if !s.signed_in() => Ok(group_channels_page()),
         (None, FeedKey::Section(sec)) => s.browse(sec.browse_id(), None),
         (None, FeedKey::Browse { id, params: None }) if id.starts_with("VL") => s.playlist_page(&id[2..]),
         (None, FeedKey::Browse { id, params }) => s.browse(id, params.as_deref()),

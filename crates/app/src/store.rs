@@ -286,6 +286,9 @@ pub struct Store {
     pub accounts: Vec<AccountRow>,
     /// Local channel groups: (id, title).
     pub groups: Vec<(String, String)>,
+    /// Goes up each time the groups are read again (after a change to them): a signed-out
+    /// Channels section, made of the groups' channels, then loads again.
+    pub groups_rev: u32,
     /// Subscribe state per channel id (from YouTube, updated optimistically).
     pub subscribed: HashMap<String, bool>,
     /// The viewer's rating per video id, set when they press like / dislike (YouTube's own reads
@@ -377,7 +380,9 @@ impl Store {
             let mut items: Vec<Item> = page
                 .tabs
                 .iter()
-                .filter(|t| matches!(&t.endpoint, Some(Endpoint::Browse { params: Some(_), .. })))
+                // YouTube's channel tabs carry params (the one without is "All"); the local
+                // groups' channels (signed out) are bare channel ids.
+                .filter(|t| matches!(&t.endpoint, Some(Endpoint::Browse { params, browse_id }) if params.is_some() || browse_id.starts_with("UC")))
                 .map(|t| Item {
                     kind: ItemKind::Channel,
                     id: t.title.clone(),

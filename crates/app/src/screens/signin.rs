@@ -13,6 +13,8 @@ use plx_ui::Rect;
 use std::borrow::Cow;
 
 const QR_FRAME: Rect = Rect::new(1180.0, 300.0, 460.0, 460.0);
+/// "Use without an account", on the screen opened at start.
+const SKIP: Rect = Rect::new(120.0, 880.0, 560.0, 76.0);
 
 struct State(String);
 impl LogicalState for State {
@@ -30,12 +32,34 @@ pub struct SignInScreen {
     started: bool,
     /// The sign-in this screen started finished and the screen asked to close (once).
     left: bool,
+    /// Opened at start while signed out: OK (or a click on its button) uses the app without an
+    /// account from now on (#45).
+    at_start: bool,
     state: State,
 }
 
 impl SignInScreen {
     pub fn new(entry: EntryId) -> Self {
-        SignInScreen { entry, qr: None, started: false, left: false, state: State("signin".into()) }
+        SignInScreen { entry, qr: None, started: false, left: false, at_start: false, state: State("signin".into()) }
+    }
+
+    /// The screen opened at start while signed out, with "Use without an account".
+    pub fn at_start(entry: EntryId) -> Self {
+        SignInScreen { at_start: true, ..Self::new(entry) }
+    }
+
+    /// "Use without an account" is on screen: opened at start, still signed out, and not after
+    /// a failure (whose OK tries again).
+    fn offers_skip(&self, cx: &Cx<'_, YtHost>) -> bool {
+        self.at_start && !cx.views.store.signed_in && !matches!(cx.views.signin, SignIn::Failed(_) | SignIn::Done(_))
+    }
+
+    /// No more sign-in at start: the setting goes off and the screen closes.
+    fn skip(&mut self, fx: &mut Effects<'_, YtHost>) {
+        self.left = true;
+        fx.push(Fx::App(YtFx::EditSettings(Box::new(|s| s.ask_sign_in = false))));
+        fx.push(Fx::App(YtFx::Toast("Sign in any time in Settings".into())));
+        fx.push(Fx::Nav(NavOp::Pop));
     }
 
     /// The sign-in this screen started has finished: say so and go back to where it was opened
@@ -75,6 +99,16 @@ impl Machine<YtHost> for SignInScreen {
             // The worker's "done" reply is not always delivered here: the frame it wakes checks too.
             ScreenEvent::Tick(_) => {
                 self.leave_when_done(cx, fx);
+                Handled::Yes
+            }
+            ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Ok, edge: Edge::Down, .. }, .. }) if self.offers_skip(cx) => {
+                self.skip(fx);
+                Handled::Yes
+            }
+            ScreenEvent::Input(InputEvent { kind: InputKind::Click { x, y, .. }, .. })
+                if self.offers_skip(cx) && *x >= SKIP.x && *x <= SKIP.x + SKIP.w && *y >= SKIP.y && *y <= SKIP.y + SKIP.h =>
+            {
+                self.skip(fx);
                 Handled::Yes
             }
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Ok, edge: Edge::Down, .. }, .. }) => {
@@ -148,6 +182,18 @@ impl Screen<YtHost> for SignInScreen {
             ui::text_raw(p, &line, 120.0, 330.0, 36, ui::DIM, ui::ALIGN_LEFT, false);
             ui::text(p, "Press OK to link another account, BACK to return.", 120.0, 400.0, 30, ui::FAINT, ui::ALIGN_LEFT, false);
             return;
+        }
+        if self.offers_skip(cx) {
+            ui::fill(p, SKIP, SKIP.h / 2.0, ui::accent());
+            ui::text(p, "Use without an account", SKIP.x + SKIP.w / 2.0, SKIP.y + 18.0, 32, ui::WHITE, ui::ALIGN_CENTER, true);
+            let hint = crate::i18n::tr("Press OK to stop asking at start, or BACK to skip it this time. You can sign in later in Settings.");
+            // Beside the button, on as many as two lines.
+            let (x, w) = (SKIP.x + SKIP.w + 40.0, 1920.0 - SKIP.x - SKIP.w - 160.0);
+            let lines = ui::wrap_lines(f.measure, hint, w, 26, false, 2);
+            let top = SKIP.y + SKIP.h / 2.0 - lines.len() as f32 * 18.0 + 2.0;
+            for (i, l) in lines.iter().enumerate() {
+                ui::text_raw(p, l, x, top + i as f32 * 36.0, 26, ui::FAINT, ui::ALIGN_LEFT, false);
+            }
         }
         match cx.views.signin {
             SignIn::Idle | SignIn::Starting => {

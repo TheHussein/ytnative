@@ -204,7 +204,7 @@ impl SearchScreen {
             NamePurpose::RenameLocal(_, t) => t.clone(),
             NamePurpose::NewLocal(_) => String::new(),
             NamePurpose::SettingsSearch(q) => q.clone(),
-            NamePurpose::RenameSection(_, n) => n.clone(),
+            NamePurpose::RenameSection(_, n) | NamePurpose::RenameGroup(_, n) => n.clone(),
         };
         // A new name starts with a capital letter (the settings are searched in any case).
         s.upper = s.query.is_empty() && !matches!(purpose, NamePurpose::SettingsSearch(_));
@@ -273,6 +273,11 @@ impl SearchScreen {
                     s.section_names.retain(|(k, _)| *k != key);
                     s.section_names.push((key, title));
                 }))));
+                fx.push(Fx::Nav(NavOp::Pop));
+                return;
+            }
+            NamePurpose::RenameGroup(id, _) => {
+                fx.push(Fx::App(YtFx::Act(crate::host::UserAction::RenameGroup(id.clone(), title))));
                 fx.push(Fx::Nav(NavOp::Pop));
                 return;
             }
@@ -538,6 +543,7 @@ impl Screen<YtHost> for SearchScreen {
             Some(NamePurpose::RenameLocal(..)) => "New name of the playlist",
             Some(NamePurpose::SettingsSearch(_)) => "Search settings",
             Some(NamePurpose::RenameSection(..)) => "New name of the section",
+            Some(NamePurpose::RenameGroup(..)) => "New name of the group",
         };
         ui::text(p, heading, 100.0, 60.0, 46, ui::WHITE, ui::ALIGN_LEFT, true);
         // Query field

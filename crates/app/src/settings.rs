@@ -379,6 +379,9 @@ pub struct Settings {
     pub clock_on_pages: bool,
     /// Left on the leftmost tile opens the sidebar (off: only BACK does).
     pub left_opens_sidebar: bool,
+    /// Signed out, the sign-in screen opens at start (off: the app is used without an account,
+    /// signing in stays in Settings) (#45).
+    pub ask_sign_in: bool,
     pub controls_time: ControlsTime,
     pub ok_action: OkAction,
     /// CH+ / CH- in the player.
@@ -595,6 +598,7 @@ impl Default for Settings {
             show_clock: true,
             clock_on_pages: false,
             left_opens_sidebar: true,
+            ask_sign_in: true,
             controls_time: ControlsTime::Remaining,
             ok_action: OkAction::Controls,
             channel_keys: KeyPair::Video,

@@ -42,6 +42,10 @@ enum Act {
     SectionMove(String, i32),
     /// A sidebar section: out of the sidebar (back from Settings › Interface).
     SectionHide(String),
+    /// A local channel group: a new name (group id, current name).
+    GroupRename(String, String),
+    /// A local channel group: deleted, after a second OK (group id, name).
+    GroupDelete(String, String),
     /// Mark (`true`) or unmark these videos as watched.
     MarkWatched(Vec<String>, bool),
     OpenChannel(String),
@@ -392,6 +396,21 @@ impl MenuScreen {
         }
         acts.push((tr("Close").to_string(), Act::Close));
         Self::make(entry, crate::i18n::tr(&name).to_string(), acts)
+    }
+
+    /// A local channel group's menu in the sidebar: rename, delete (#45).
+    pub fn group(entry: EntryId, id: &str, cx: &Cx<'_, YtHost>) -> Self {
+        let Some((_, title)) = cx.views.store.groups.iter().find(|(g, _)| g == id) else {
+            return Self::make(entry, tr("Options").to_string(), vec![(tr("Close").to_string(), Act::Close)]);
+        };
+        let acts = vec![
+            (tr("Rename").to_string(), Act::GroupRename(id.to_string(), title.clone())),
+            (tr("Delete").to_string(), Act::GroupDelete(id.to_string(), title.clone())),
+            (tr("Close").to_string(), Act::Close),
+        ];
+        let mut m = Self::make(entry, title.clone(), acts);
+        m.state = State(format!("group {id}"));
+        m
     }
 
     pub fn card(entry: EntryId, elem: u32, cx: &Cx<'_, YtHost>) -> Self {
@@ -962,6 +981,14 @@ impl MenuScreen {
                 let shown = crate::i18n::tr(name).to_string();
                 fx.push(Fx::Nav(NavOp::Push(YtArg::NameEntry(NamePurpose::RenameSection(key.clone(), shown)))));
             }
+            Act::GroupRename(id, title) => {
+                fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
+                fx.push(Fx::Nav(NavOp::Push(YtArg::NameEntry(NamePurpose::RenameGroup(id.clone(), title.clone())))));
+            }
+            Act::GroupDelete(id, _) => {
+                fx.push(Fx::App(YtFx::Act(UserAction::RemoveGroup(id.clone()))));
+                fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
+            }
             Act::SectionResetName(key) => {
                 let key = key.clone();
                 fx.push(Fx::App(YtFx::EditSettings(Box::new(move |s| s.section_names.retain(|(k, _)| *k != key)))));
@@ -1307,7 +1334,7 @@ impl Machine<YtHost> for MenuScreen {
                 if let Some(i) = self.list.index(*e, n) {
                     let act = self.acts[i].1.clone();
                     // Delete asks for a second OK (as removing an account does).
-                    if let Act::DeleteLocal(_, title) = &act {
+                    if let Act::DeleteLocal(_, title) | Act::GroupDelete(_, title) = &act {
                         if self.armed != Some(i) {
                             self.armed = Some(i);
                             fx.push(Fx::App(YtFx::Toast(tr("Press OK again to delete {}").replace("{}", &format!("\u{201C}{title}\u{201D}")))));

@@ -1845,13 +1845,25 @@ const EDGE_PAD: f32 = 16.0;
 /// spring creeps the last pixel or two exponentially: its last 1 px step came some five frames
 /// after the one before, when the row already looked still, a click into place. From the point the
 /// spring itself is that slow, it goes on at this speed instead and arrives a pixel a frame.
-const TAIL_SPEED: f32 = 60.0;
+pub(crate) const TAIL_SPEED: f32 = 60.0;
 /// How near its target a spring may be for [`TAIL_SPEED`] to apply, px.
-const TAIL_PX: f32 = 8.0;
+pub(crate) const TAIL_PX: f32 = 8.0;
+
+/// A page's vertical scroll (`cards::Stack`, `cards::Grid`) toward `target` on `K_SCROLL`: the same
+/// brisk tail as a row's ([`step_brisk`]), then put exactly on its target in the frame the idle gate
+/// counts it as stopped. ytnative: the vertical scroll crept its last pixel in on the spring's slow
+/// tail, and its last whole-pixel step came after the page looked still, the same click into place
+/// the rows had.
+pub(crate) fn step_page_scroll(sp: &mut Spring, target: f32, dt: f32) {
+    step_brisk(sp, target, crate::consts::K_SCROLL, dt, TAIL_SPEED, TAIL_PX);
+    if sp.pos != target && plx_machine::idle::settled(sp.pos, target, sp.vel) {
+        sp.jump(target);
+    }
+}
 
 /// [`Spring::step`], but in its last `tail` units toward `target` never slower than `min_speed`
 /// units/s. A spring still heading away from its target (a reversed move) is left to the spring.
-fn step_brisk(sp: &mut Spring, target: f32, k: f32, dt: f32, min_speed: f32, tail: f32) {
+pub(crate) fn step_brisk(sp: &mut Spring, target: f32, k: f32, dt: f32, min_speed: f32, tail: f32) {
     let before = sp.pos;
     sp.step(target, k, dt);
     let dir = (target - before).signum();

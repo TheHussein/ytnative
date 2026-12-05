@@ -35,7 +35,7 @@ use plx_machine::present::PresentEvent;
 
 use super::{CardEvent, CardSource, Grid, GridSpec, SectionFrame, Shelf};
 use crate::card_row::{self, RowStyle};
-use crate::consts::{K_SCROLL, MARGIN_Y, SCR_H, SCR_W, UNDER_LABEL_AIR};
+use crate::consts::{MARGIN_Y, SCR_H, SCR_W, UNDER_LABEL_AIR};
 use crate::screen::{
     Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind, GroupSpec, Hover, Part,
     Placed, Seat, Step, Stop,
@@ -834,7 +834,7 @@ impl<K: Copy + Eq> Stack<K> {
             _ if self.home => self.target = 0.0,
             _ => {}
         }
-        self.scroll.step(self.target, K_SCROLL, dt);
+        crate::card_row::step_page_scroll(&mut self.scroll, self.target, dt);
         if (self.scroll.pos - self.target).abs() > 0.25 || self.scroll.vel.abs() > 0.5 {
             fx.note(PresentEvent::Motion);
         }

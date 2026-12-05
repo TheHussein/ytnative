@@ -13,7 +13,7 @@ use plx_machine::present::{PresentEvent, Provenance};
 use super::landing::{Landing, Occupancy, Scene};
 use super::{CardEvent, CardSource, Landed, Retry, Seen, Tile};
 use crate::card_row;
-use crate::consts::{K_SCROLL, MARGIN_X, SCR_H};
+use crate::consts::{MARGIN_X, SCR_H};
 use crate::card_row::RowStyle;
 use super::pool::{self, Drawn, LetGoCards};
 use crate::poster_grid::{self, Card, Geom, GridBand, GridBands, GridPop, COLS, MAX_GRID_BANDS, STYLE};
@@ -499,7 +499,7 @@ impl Grid {
             return;
         }
         self.target = wanted.map_or(home, |(_, at)| at);
-        self.scroll.step(self.target, K_SCROLL, dt);
+        crate::card_row::step_page_scroll(&mut self.scroll, self.target, dt);
         if (self.scroll.pos - self.target).abs() > 0.25 || self.scroll.vel.abs() > 0.5 {
             fx.note(PresentEvent::Motion);
         }
@@ -1045,7 +1045,16 @@ impl Grid {
             self.bands.closing().find(|&(row, card, _)| card == i && row == i / self.spec.cols)
                 .map(|(_, _, open)| open)
         };
-        let rect = super::to_local(p, self.slot(i, src.len(), bands)).scaled(s);
+        // ytnative: the card on whole screen pixels, as its text is (`gfx::snap`), like a shelf's
+        // (`Shelf`'s card paint): a vertical scroll or a focus pop by fractions of a pixel crept the
+        // picture on while its captions and badges stepped a whole pixel at a time, their last step
+        // a small click into place as the page stopped.
+        let rect = {
+            let r = super::to_local(p, self.slot(i, src.len(), bands)).scaled(s);
+            let (dx, dy, snap) = (p.dx(), p.dy(), plx_gfx::gfx::snap);
+            let (x0, y0) = (snap(r.x + dx), snap(r.y + dy));
+            Rect::new(x0 - dx, y0 - dy, snap(r.x + r.w + dx) - x0, snap(r.y + r.h + dy) - y0)
+        };
         let visible = if self.spec.value_line {
             card_row::paint_visible_with_label_h(p, rect, s, card_row::SORT_VALUE_REACH)
         } else { card_row::paint_visible(p, rect, s, open.is_some()) };

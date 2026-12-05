@@ -1,3 +1,4 @@
 - Fixed: "More from" opens the channel's page (on Home too), rather than searching for the channel's name with its views and age; Block and "Mark all as watched" get the plain channel name too
 - Fixed: in the "Pause after each video" and "Close the player after each video" modes, Play all and Shuffle on a playlist play the whole list, and videos added with "Play next" play too; the pause or close comes after the last of them
 - New: a **Play next** entry in the sidebar while videos are queued with "Play next": the queue in order, with Play all and Clear, and holding OK on a video moves it up or down or removes it. The player shows the queued videos in a row of their own above the playlist and the suggestions (#47)
+- Fixed: scrolling up and down on the main screen and in lists of videos no longer ends with a small jump into place, the same fix the rows got for scrolling sideways

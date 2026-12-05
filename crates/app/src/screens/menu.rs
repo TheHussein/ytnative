@@ -583,7 +583,14 @@ impl MenuScreen {
                 tagged.push(("share", tr("Share").to_string(), Act::Share(url, card.title.clone())));
             }
             if let Some(ch) = card.item.channel.as_ref().filter(|_| !cx.views.store.settings.child_mode) {
-                tagged.push(("more_from", tr("More from {}").replace("{}", ch), Act::SearchFor(ch.clone())));
+                // The channel's own page when the card's YouTube menu names it ("Go to channel"),
+                // else a search for its name (#46).
+                let channel_page = card.item.menu.iter().find_map(|m| match &m.command {
+                    yt_core::actions::MenuCommand::Browse { browse_id, .. } if m.kind == yt_core::actions::MenuKind::GoToChannel => Some(browse_id.clone()),
+                    _ => None,
+                });
+                let more = channel_page.map_or_else(|| Act::SearchFor(ch.clone()), Act::OpenChannel);
+                tagged.push(("more_from", tr("More from {}").replace("{}", ch), more));
                 if cx.views.store.settings.blocked_channels.contains(ch) {
                     tagged.push(("block", tr("Unblock {}").replace("{}", ch), Act::UnblockChannel(ch.clone())));
                 } else {
@@ -1145,6 +1152,7 @@ impl MenuScreen {
                 let list = cx.views.store.local.get(list_id);
                 let mut q = crate::play_queue::PlayQueue::playlist(None, list.map(|l| l.title.clone()).unwrap_or_default(), Vec::new());
                 q.add_items(list.map(|l| l.items.iter().map(yt_core::local_playlists::Video::to_item).collect()).unwrap_or_default(), None, 0);
+                q.play_all = true;
                 if *shuffle {
                     q.shuffle(None, crate::play_queue::seed(cx.views.now_ms));
                 }

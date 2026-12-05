@@ -904,6 +904,7 @@ impl AppRig {
         let key = FeedKey::Browse { id: format!("VL{playlist_id}"), params: None };
         let cards = self.store.cards(&key);
         let mut q = crate::screens::common::playlist_queue(cards, Some(playlist_id), &title);
+        q.play_all = true;
         // The page's cards are the start of the list, in order: the blocks they fill are known.
         let known = q.len();
         let first = start.as_ref().map(|s| s.video_id.clone());

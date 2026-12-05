@@ -452,8 +452,9 @@ fn list_view_items(list: &Value, out: &mut Vec<MenuAction>) {
 pub fn menu_actions(tile: &Value) -> Vec<MenuAction> {
     let t = tile.get("tileRenderer").unwrap_or(tile);
     let mut out = Vec::new();
-    for key in ["onLongPressCommand", "menu"] {
-        let cmd = &t[key];
+    // A tile's long-press command and menu; a lockup (search results) has its menu under
+    // `rendererContext` (#46: "Go to channel" is there).
+    for cmd in [&t["onLongPressCommand"], &t["menu"], &t["rendererContext"]["commandContext"]["onLongPress"]] {
         if cmd.is_null() {
             continue;
         }

@@ -45,6 +45,15 @@ pub fn on_ended(c: &EndContext<'_>, rand: u64) -> EndAction {
     if c.loop_short {
         return EndAction::Replay;
     }
+    // Play all / Shuffle asked for the whole list: in the modes that stop or close after each
+    // video, the list plays through once, and the mode's stop or close comes after its last video.
+    if matches!(c.mode, M::PauseEach | M::CloseEach) && c.queue.is_some_and(|q| q.play_all && (q.contains(c.current) || q.resume_after.is_some())) {
+        let whole = EndContext { mode: M::ListOnce, autoplay: c.autoplay.clone(), ..*c };
+        return match on_ended(&whole, rand) {
+            EndAction::Stay if c.mode == M::CloseEach => EndAction::Close,
+            a => a,
+        };
+    }
     // "Play next" goes first, unless this video repeats or the mode stops after each video.
     if !matches!(c.mode, M::RepeatOne | M::PauseEach | M::CloseEach) {
         if let Some(v) = c.play_next.iter().find(|v| v.as_str() != c.current) {
@@ -497,5 +506,23 @@ mod tests {
         assert_eq!(list_step(&ids(&["a"]), "z", 1, true), None);
         assert_eq!(list_step(&[], "a", 1, true), None);
         assert_eq!(list_step(&ids(&["a"]), "a", 1, true).map(String::as_str), Some("a"));
+    }
+
+    /// Play all asked for the whole list (#47): the modes that stop or close after each video
+    /// play it through, then stop or close; a list opened otherwise still stops after one.
+    #[test]
+    fn play_all_plays_through_in_stop_and_close_modes() {
+        let mut c = Case::playlist("a", &["a", "b", "c"]);
+        assert_eq!(c.end(M::CloseEach), EndAction::Close, "not started with Play all");
+        c.queue.as_mut().unwrap().play_all = true;
+        assert_eq!(c.end(M::CloseEach), pl("b"));
+        assert_eq!(c.end(M::PauseEach), pl("b"));
+        assert_eq!(c.end(M::RepeatOne), EndAction::Replay);
+        c.current = "c".into();
+        assert_eq!(c.end(M::CloseEach), EndAction::Close);
+        assert_eq!(c.end(M::PauseEach), EndAction::Stay);
+        // A video from elsewhere (not in the list) ends as the mode says.
+        c.current = "x".into();
+        assert_eq!(c.end(M::CloseEach), EndAction::Close);
     }
 }

@@ -34,6 +34,9 @@ pub struct PlayQueue {
     /// Loading the rest of the list failed: the videos known are not all of it, so its end is not
     /// the playlist's end (`complete` stays false).
     pub truncated: bool,
+    /// Started with a playlist's Play all or Shuffle: the viewer asked for the whole list, so it
+    /// plays through even when the playback mode stops or closes after each video (#47).
+    pub play_all: bool,
     /// The viewer switched shuffle off: the Shuffle playback mode then keeps the list's order.
     pub keep_order: bool,
     /// The playlist video a "Play next" video cut in after: the playlist goes on from it once

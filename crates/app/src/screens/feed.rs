@@ -121,6 +121,7 @@ impl FeedScreen {
             return;
         }
         let mut q = common::playlist_queue(self.src(cx).cards, pl, &self.title(cx));
+        q.play_all = true;
         if shuffle {
             q.shuffle(None, crate::play_queue::seed(cx.views.now_ms));
         }

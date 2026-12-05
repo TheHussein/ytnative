@@ -199,7 +199,12 @@ fn tile(t: &Value) -> Option<Item> {
     if t["onSelectCommand"].get("reelWatchEndpoint").is_some() {
         kind = ItemKind::Short;
     }
-    let channel = lines.first().filter(|_| matches!(kind, ItemKind::Video | ItemKind::Live | ItemKind::Upcoming)).cloned();
+    // The first part of the first line: a search result puts the channel, views and age on one
+    // line ("Channel • 3.9K • 1d ago", #46).
+    let channel = meta["lines"][0]["lineRenderer"]["items"]
+        .as_array()
+        .and_then(|is| is.iter().filter_map(|i| text(&i["lineItemRenderer"]["text"])).map(|s| s.trim().to_string()).find(|s| !s.is_empty() && s != "•"))
+        .filter(|_| matches!(kind, ItemKind::Video | ItemKind::Live | ItemKind::Upcoming));
     Some(Item {
         kind,
         id,
@@ -279,7 +284,9 @@ fn lockup(l: &Value) -> Option<Item> {
         ItemKind::Video | ItemKind::Live => Some(Endpoint::Watch { video_id: id.clone(), playlist_id: None, params: None }),
         _ => None,
     });
-    let channel = lines.first().filter(|_| matches!(kind, ItemKind::Video | ItemKind::Live)).cloned();
+    // The first part of the first row: a search result puts the channel, views and age on one
+    // row ("Channel • 3.9K • 1d ago", #46).
+    let channel = text(&rows[0]["metadataParts"][0]["text"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && matches!(kind, ItemKind::Video | ItemKind::Live));
     Some(Item {
         kind,
         id,
@@ -522,5 +529,37 @@ mod language_tests {
         assert_eq!(super::lockup(&mix).unwrap().kind, ItemKind::Mix);
         let list = lockup("LOCKUP_CONTENT_TYPE_PLAYLIST", "PLx", "63 videó", "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT", "PLAYLISTS");
         assert_eq!(super::lockup(&list).unwrap().kind, ItemKind::Playlist);
+    }
+}
+
+#[cfg(test)]
+mod channel_name_tests {
+    use serde_json::json;
+
+    /// A search result's one metadata row, as the TV client sends it (2026-12): the channel is
+    /// its first part, not the whole row with views and age (#46).
+    #[test]
+    fn channel_is_the_first_part_of_a_one_row_result() {
+        let l = json!({"contentId": "v1", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "x"}, "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                {"metadataParts": [{"text": {"content": "4-8Productions"}}, {"text": {"content": "3.9K"}}, {"text": {"content": "1d ago"}}]}
+            ]}}}}});
+        let it = super::lockup(&l).unwrap();
+        assert_eq!(it.channel.as_deref(), Some("4-8Productions"));
+        assert_eq!(it.lines, ["4-8Productions • 3.9K • 1d ago"]);
+        // Its long-press menu names the channel's page ("Go to channel").
+        let mut l = l;
+        l["rendererContext"] = json!({"commandContext": {"onLongPress": {"innertubeCommand": {"showMenuCommand": {"menu": {"menuRenderer": {"items": [
+            {"menuNavigationItemRenderer": {"text": {"runs": [{"text": "Go to channel"}]}, "navigationEndpoint": {"browseEndpoint": {"browseId": "UCC7T-wcuwsd-JMENbGikplw"}}}}
+        ]}}}}}}});
+        let menu = super::lockup(&l).unwrap().menu;
+        assert!(menu.iter().any(|m| m.kind == crate::actions::MenuKind::GoToChannel
+            && m.command == crate::actions::MenuCommand::Browse { browse_id: "UCC7T-wcuwsd-JMENbGikplw".into(), params: None }));
+        let t = json!({"contentId": "v2", "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "x"}, "lines": [{"lineRenderer": {"items": [
+                {"lineItemRenderer": {"text": {"simpleText": "A channel"}}}, {"lineItemRenderer": {"text": {"simpleText": "•"}}},
+                {"lineItemRenderer": {"text": {"simpleText": "12K views"}}}
+            ]}}]}}});
+        assert_eq!(super::tile(&t).unwrap().channel.as_deref(), Some("A channel"));
     }
 }

@@ -1307,15 +1307,15 @@ impl Screen<YtHost> for PlayerScreen {
         // compact mode); the title and the buttons come back with another key.
         let compact = self.compact && self.osd_sel.is_none();
         // A gradient from the picture into the controls (SmartTube's player background).
-        p.rect(Rect::new(0.0, 520.0, 1920.0, 260.0), 0.0, [0.0, 0.0, 0.0, 0.0], ui::dimmed([0.0, 0.0, 0.0, 0.82]), 0.0);
+        p.rect(Rect::new(0.0, 536.0, 1920.0, 244.0), 0.0, [0.0, 0.0, 0.0, 0.0], ui::dimmed([0.0, 0.0, 0.0, 0.82]), 0.0);
         ui::fill(p, Rect::new(0.0, 780.0, 1920.0, 300.0), 0.0, [0.0, 0.0, 0.0, 0.82]);
         if !compact {
             // The playlist being played, on a line of its own above the title.
             if let Some(q) = playing_list(cx, &self.video_id) {
-                list_eyebrow(p, f.measure, &list_line(q, &self.video_id), 96.0, 592.0, 1728.0, 28);
+                list_eyebrow(p, f.measure, &list_line(q, &self.video_id), 96.0, 608.0, 1728.0, 28);
             }
             // Title and the line under it: channel, views, age, likes, dislikes, subscribers.
-            ui::glide(p, f.measure, &st.title, 96.0, 640.0, 1728.0, 50, ui::WHITE, true, ui::GLIDE_PLAYER_TITLE);
+            ui::glide(p, f.measure, &st.title, 96.0, 656.0, 1728.0, 50, ui::WHITE, true, ui::GLIDE_PLAYER_TITLE);
             let votes: Option<(String, Option<String>)> = match (&ex.votes, ex.watch.as_ref().and_then(|w| w.like_count_text.clone())) {
                 (Some(v), _) => Some((ui::full_count(v.likes), Some(ui::full_count(v.dislikes)))),
                 (None, Some(l)) => Some((l, None)),
@@ -1354,7 +1354,8 @@ impl Screen<YtHost> for PlayerScreen {
                 byline.push_str(sep);
                 byline.push_str(x);
             }
-            let my = 712.0;
+            // Close above the upper row of buttons, with room left for a focused button's name.
+            let my = 728.0;
             let mut bx = 96.0 + ui::text_cut(p, f.measure, &byline, 96.0, my, 1728.0 - votes_w, 28, ui::DIM, ui::ALIGN_LEFT, false);
             if let Some((likes, dislikes)) = votes {
                 bx += ui::text(p, "  \u{2022}  ", bx, my, 28, ui::DIM, ui::ALIGN_LEFT, false);

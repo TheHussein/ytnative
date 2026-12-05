@@ -1,3 +1,4 @@
 - Fixed: the "System" interface language follows the TV's menu language on webOS 4 too, where it stayed English
 - Without a Google account: "Use without an account" on the sign-in screen stops it opening at start (Settings > Account & about > Ask to sign in at start brings it back), Channels lists the channels of your channel groups, and holding OK on a group in the sidebar renames or deletes it
 - BACK opens the sidebar on a page with nothing on it
+- Player: the title and the line under it sit closer to the buttons, with less empty space between

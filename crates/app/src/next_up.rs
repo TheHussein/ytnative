@@ -54,8 +54,9 @@ pub fn on_ended(c: &EndContext<'_>, rand: u64) -> EndAction {
             a => a,
         };
     }
-    // "Play next" goes first, unless this video repeats or the mode stops after each video.
-    if !matches!(c.mode, M::RepeatOne | M::PauseEach | M::CloseEach) {
+    // "Play next" goes first, unless this video repeats. The modes that stop or close after each
+    // video play the queued videos too, and stop or close once they are done (#47).
+    if c.mode != M::RepeatOne {
         if let Some(v) = c.play_next.iter().find(|v| v.as_str() != c.current) {
             return EndAction::Queued(v.clone());
         }
@@ -317,13 +318,15 @@ mod tests {
     }
 
     #[test]
-    fn the_play_next_queue_goes_first_but_not_when_repeating_or_stopping() {
+    fn the_play_next_queue_goes_first_but_not_when_repeating() {
         let mut c = Case::playlist("b", &["a", "b", "c"]);
         c.play_next = ids(&["b", "q1", "q2"]);
-        for m in [M::PlayNext, M::ListOnce, M::ListRepeat, M::Shuffle, M::Reverse] {
+        for m in [M::PlayNext, M::ListOnce, M::ListRepeat, M::Shuffle, M::Reverse, M::PauseEach, M::CloseEach] {
             assert_eq!(c.end(m), EndAction::Queued("q1".into()), "{m:?}: skips the video that just played");
         }
         assert_eq!(c.end(M::RepeatOne), EndAction::Replay);
+        // The queue done (only the video that just played left in it): the mode stops or closes.
+        c.play_next = ids(&["b"]);
         assert_eq!(c.end(M::PauseEach), EndAction::Stay);
         assert_eq!(c.end(M::CloseEach), EndAction::Close);
     }

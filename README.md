@@ -61,7 +61,9 @@ Root is not required.
   an LG BX (OLED55BX, webOS 5.5) and an LG C9 (OLED65C9, webOS 4.10.2; thanks to
   [2esq](https://github.com/2esq)). On webOS 4 video plays through the 4K engine only: no HDR yet, the
   picture stays full screen beside the comments, and speeds other than normal are not available.
-  webOS 3 is not supported.
+  webOS 3 is not officially supported, but videos play on an LG HU80KS projector with webOS 3.7
+  (from version 0.2.79; thanks to [chrisbrummel](https://github.com/chrisbrummel)). Other webOS 3
+  devices are untested.
 - **Some 2019 LG LCD TVs need a one-time fix before videos play.** On TVs with a Realtek chip of
   the k5lp or k3lp family, such as the **UM7100**, **UM7400** and **UM7600** (not the OLED models),
   the sandbox webOS runs apps in can lack a device the video player needs (`/dev/rtkmem`), and a

@@ -136,6 +136,8 @@ enum NavItem {
     Pinned(String, String, Option<String>),
     /// A local channel group: (id, title).
     Group(String, String),
+    /// "Play next", while videos are queued: how many.
+    Queue(usize),
     Search,
     Settings,
     Account,
@@ -205,6 +207,11 @@ fn nav_items(cx: &Cx<'_, YtHost>) -> Vec<NavItem> {
     if v.is_empty() {
         v.push(NavItem::Section(Section::Home));
     }
+    // At the top (under Search), while videos are queued.
+    let queued = cx.views.store.play_next.len();
+    if queued > 0 {
+        v.insert(0, NavItem::Queue(queued));
+    }
     v.extend(s.pinned.iter().map(|(t, id, p)| NavItem::Pinned(t.clone(), id.clone(), p.clone())));
     v.extend(cx.views.store.groups.iter().map(|(id, t)| NavItem::Group(id.clone(), t.clone())));
     if !s.child_mode {
@@ -258,6 +265,7 @@ impl BrowseScreen {
             (None, NavItem::Section(s)) => *s == self.section,
             (Some((k, _)), NavItem::Pinned(_, id, params)) => *k == FeedKey::browse(id, params.clone()),
             (Some((k, _)), NavItem::Group(id, _)) => *k == FeedKey::Group(id.clone()),
+            (Some((k, _)), NavItem::Queue(_)) => k.is_queue(),
             _ => false,
         }
     }
@@ -267,6 +275,7 @@ impl BrowseScreen {
         match item {
             NavItem::Pinned(t, id, params) => Some((FeedKey::browse(id, params.clone()), t.clone())),
             NavItem::Group(id, t) => Some((FeedKey::Group(id.clone()), t.clone())),
+            NavItem::Queue(_) => Some((FeedKey::queue(), crate::i18n::tr("Play next").to_string())),
             _ => None,
         }
     }
@@ -347,6 +356,7 @@ impl BrowseScreen {
             NavItem::Search => fx.push(Fx::Nav(NavOp::Push(YtArg::Search))),
             NavItem::Group(id, _) => fx.push(Fx::Nav(NavOp::Push(YtArg::SidebarFeed(FeedKey::Group(id.clone()))))),
             NavItem::Pinned(_, id, params) => fx.push(Fx::Nav(NavOp::Push(YtArg::SidebarFeed(FeedKey::browse(id, params.clone()))))),
+            NavItem::Queue(_) => fx.push(Fx::Nav(NavOp::Push(YtArg::SidebarFeed(FeedKey::queue())))),
             NavItem::Settings => {
                 let locked = !cx.views.store.settings.settings_pin.is_empty();
                 fx.push(Fx::Nav(NavOp::Push(if locked {
@@ -431,6 +441,10 @@ impl Machine<YtHost> for BrowseScreen {
         let items = nav_items(cx);
         self.apply_subs_seek(cx, fx);
         self.reload_group_channels(cx, fx);
+        // "Play next" on screen in place emptied: it left the sidebar, so back to the section.
+        if self.key().is_queue() && cx.views.store.play_next.is_empty() {
+            self.leave_missing_section(cx, fx);
+        }
         if let ScreenEvent::Input(plx_machine::machine::InputEvent {
             kind: plx_machine::machine::InputKind::Key { key: plx_machine::machine::Key::Up | plx_machine::machine::Key::Down, edge, .. }, ..
         }) = ev {
@@ -654,7 +668,10 @@ impl Machine<YtHost> for BrowseScreen {
         match self.grid.on(ev, cx, &src, fx) {
             Some(CardEvent::Activate(e)) => {
                 if let Some(card) = cx.views.store.card(e) {
-                    common::open_card_in(card, src.cards, fx);
+                    match card.video_id().filter(|_| self.key().is_queue()) {
+                        Some(v) => common::play_from_queue(v, fx),
+                        None => common::open_card_in(card, src.cards, fx),
+                    }
                 }
                 return Handled::Yes;
             }
@@ -884,6 +901,7 @@ impl Screen<YtHost> for BrowseScreen {
                     NavItem::Search => Row::new("Search").icon(K::Search),
                     NavItem::Pinned(t, ..) => Row::new(t.clone()).active(self.is_shown(i)).icon(K::Star).raw(),
                     NavItem::Group(_, t) => Row::new(t.clone()).active(self.is_shown(i)).icon(K::Folder).raw(),
+                    NavItem::Queue(n) => Row::new(format!("{} ({n})", crate::i18n::tr("Play next"))).active(self.is_shown(i)).icon(K::ListPlus).raw(),
                     NavItem::Settings => Row::new("Settings").icon(K::Gear),
                     NavItem::Account => match (&cx.views.store.account, cx.views.store.signed_in) {
                         (Some(a), true) if !a.trim().is_empty() => Row::new(a.clone()).raw(),

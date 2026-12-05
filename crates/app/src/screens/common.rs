@@ -59,6 +59,13 @@ pub fn open_card_in_playlist(card: &Card, list: &[Card], playlist_id: Option<&st
     open_card(card, fx);
 }
 
+/// Plays `video_id` of "Play next" now; the rest of the queue follows it in its order. The list
+/// a video was opened from before is dropped: the queue itself is what plays on.
+pub fn play_from_queue(video_id: &str, fx: &mut Effects<'_, YtHost>) {
+    fx.push(Fx::App(YtFx::SetQueue(PlayQueue::list(Vec::new(), false))));
+    fx.push(Fx::Nav(NavOp::Push(YtArg::Player { video_id: video_id.to_string(), playlist: None })));
+}
+
 /// The play queue of a playlist's page ([`open_card_in_playlist`]).
 pub fn playlist_queue(list: &[Card], playlist_id: Option<&str>, title: &str) -> PlayQueue {
     let mut q = PlayQueue::playlist(playlist_id.map(str::to_string), title.to_string(), Vec::new());
@@ -124,6 +131,7 @@ pub fn next_row_start(cards: &[Card], key: plx_machine::machine::FocusKey<u32>) 
 /// other pages say there is nothing yet.
 pub fn empty_text(key: &FeedKey) -> (&'static str, &'static str) {
     match key {
+        k if k.is_queue() => ("Play next is empty", "Hold OK on a video and choose Play next to add it here."),
         FeedKey::Section(crate::store::Section::Notifications) if yt_core::bell_channels::is_empty() => (
             "No channels with notifications yet",
             "Turn on Notify me of new videos from this channel in the player's options to see its new videos here.",

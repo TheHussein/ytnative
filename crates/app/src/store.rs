@@ -164,7 +164,20 @@ pub enum FeedKey {
     Local(String),
 }
 
+/// The "Play next" queue's page: a list id of its own, which no playlist on this TV has (theirs
+/// end in random hexadecimal digits), so the queue's page is drawn as such a playlist's is.
+pub const QUEUE_ID: &str = "tv-playnext";
+
 impl FeedKey {
+    /// The "Play next" queue's page ([`QUEUE_ID`]).
+    pub fn queue() -> FeedKey {
+        FeedKey::Local(QUEUE_ID.to_string())
+    }
+
+    pub fn is_queue(&self) -> bool {
+        matches!(self, FeedKey::Local(id) if id == QUEUE_ID)
+    }
+
     /// The page a browse id opens: a playlist on this TV, or YouTube's page.
     pub fn browse(id: &str, params: Option<String>) -> FeedKey {
         if yt_core::local_playlists::is_local_id(id) {

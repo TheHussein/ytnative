@@ -249,6 +249,10 @@ pub enum YtFx {
     /// "More from" on a card whose YouTube menu loads later (Home): the menu is fetched for its
     /// "Go to channel", whose page then opens; without one, a search for `channel` (#46).
     MoreFrom { panel_id: String, params: String, channel: String },
+    /// Empty "Play next".
+    PlayNextClear,
+    /// Move a video within "Play next".
+    PlayNextMove { video_id: String, to: yt_core::local_playlists::Move },
     /// A YouTube playlist page's Shuffle: draw its first video from the whole playlist, not only
     /// the videos loaded so far; the app then opens the player on it (`AppRig::shuffle_start`).
     ShufflePlaylist { playlist_id: String, title: String, rand: u64 },
@@ -670,6 +674,7 @@ impl AppRig {
         if rig.store.settings.keep_play_next {
             rig.store.play_next = yt_core::local_playlists::load_queue();
         }
+        rig.show_queue();
         rig.refresh_accounts();
         rig.refresh_groups();
         // Fetch the client profiles (remote override, cached) off the main thread.
@@ -713,10 +718,24 @@ impl AppRig {
     /// (focus lands on the first one at once); lists deleted since lose theirs.
     fn local_feeds(&mut self) {
         let ids: Vec<String> = self.store.local.lists.iter().map(|l| l.id.clone()).collect();
-        self.store.feeds.retain(|k, _| !matches!(k, FeedKey::Local(id) if !ids.contains(id)));
+        self.store.feeds.retain(|k, _| !matches!(k, FeedKey::Local(id) if !ids.contains(id) && id != crate::store::QUEUE_ID));
         for id in ids {
             self.show_local(&FeedKey::Local(id));
         }
+        self.show_queue();
+    }
+
+    /// The "Play next" queue as the grid of its page (`FeedKey::queue`).
+    fn show_queue(&mut self) {
+        let page = yt_core::model::Page {
+            title: Some(crate::i18n::tr("Play next").to_string()),
+            shelves: vec![yt_core::model::Shelf {
+                items: self.store.play_next.iter().map(yt_core::local_playlists::Video::to_item).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        self.store.apply(&FeedKey::queue(), page, false);
     }
 
     /// The playlists on this TV changed: save them and rebuild the lists that show them.
@@ -731,6 +750,10 @@ impl AppRig {
     /// A playlist on this TV as a grid of its videos (no network needed).
     fn show_local(&mut self, key: &FeedKey) {
         let FeedKey::Local(id) = key else { return };
+        if key.is_queue() {
+            self.show_queue();
+            return;
+        }
         match self.store.local.get(id).map(|l| l.to_page()) {
             Some(page) => self.store.apply(key, page, false),
             None => self.store.fail(key, crate::i18n::tr("This playlist no longer exists").to_string(), self.now_ms),
@@ -747,11 +770,13 @@ impl AppRig {
         self.store.apply(&FeedKey::Section(Section::Library), page, false);
     }
 
-    /// "Play next" changed: kept for the next run when "Keep Play next after closing" is on.
-    fn play_next_changed(&self) {
+    /// "Play next" changed: its page is rebuilt, and it is kept for the next run when "Keep Play
+    /// next after closing" is on.
+    fn play_next_changed(&mut self) {
         if self.store.settings.keep_play_next {
             save_queue(self.store.play_next.clone());
         }
+        self.show_queue();
     }
 
     /// Applies a change to the playlists on this TV; returns the message to show.
@@ -2688,6 +2713,25 @@ impl Rig<YtHost> for AppRig {
                 };
                 self.store.toast(msg, self.now_ms);
                 self.play_next_changed();
+            }
+            YtFx::PlayNextClear => {
+                self.store.play_next.clear();
+                self.store.toast(crate::i18n::tr("Play next is empty").to_string(), self.now_ms);
+                self.play_next_changed();
+            }
+            YtFx::PlayNextMove { video_id, to } => {
+                use yt_core::local_playlists::Move;
+                let q = &mut self.store.play_next;
+                if let Some(i) = q.iter().position(|v| v.video_id == video_id) {
+                    let j = match to {
+                        Move::Top => 0,
+                        Move::Up => i.saturating_sub(1),
+                        Move::Down => (i + 1).min(q.len() - 1),
+                    };
+                    let v = q.remove(i);
+                    q.insert(j, v);
+                    self.play_next_changed();
+                }
             }
             YtFx::SetQueue(q) => self.set_queue(from, q),
             YtFx::ShufflePlaylist { playlist_id, title, rand } => {

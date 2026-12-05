@@ -443,6 +443,9 @@ impl PlayerScreen {
         let kind = rows(cx, &self.video_id).contains(&kind).then_some(kind);
         match (kind, kind.and_then(|k| tile(k, cx, &self.video_id, col))) {
             (_, Some(Tile::Shuffle(on))) => fx.push(Fx::App(YtFx::ShuffleQueue(!on))),
+            // A queued video plays now, as if the playing one had ended: a playlist goes on from
+            // the playing video once the queue is done.
+            (Some(RowKind::Queue), Some(Tile::Video(it))) => self.carry_out(crate::next_up::EndAction::Queued(it.id), fx),
             (Some(RowKind::Playlist), Some(Tile::Video(it))) => {
                 let pl = playing_list(cx, &self.video_id).and_then(|q| q.playlist_id.clone());
                 if it.id != self.video_id {
@@ -474,7 +477,7 @@ impl PlayerScreen {
     fn entry_col(&self, kind: RowKind, cx: &Cx<'_, YtHost>) -> usize {
         match kind {
             RowKind::Playlist => playing_col(cx, &self.video_id).unwrap_or(0),
-            RowKind::Suggestions => 0,
+            RowKind::Suggestions | RowKind::Queue => 0,
         }
     }
 
@@ -1572,10 +1575,7 @@ impl Screen<YtHost> for PlayerScreen {
             }
             // There is more below: the suggestions.
             if let Some(&first) = rows(cx, &self.video_id).first().filter(|_| self.osd_sel.is_some_and(|i| i >= OSD_ROW_B)) {
-                let below = match (first, playing_list(cx, &self.video_id)) {
-                    (RowKind::Playlist, Some(q)) => list_line(q, &self.video_id),
-                    _ => crate::i18n::tr("Suggestions").to_string(),
-                };
+                let below = row_heading(first, cx, &self.video_id);
                 ui::text_raw(p, &format!("\u{25BC}  {below}"), 960.0, 1030.0, 24, ui::DIM, ui::ALIGN_CENTER, false);
             }
         }
@@ -1880,7 +1880,7 @@ impl PlayerScreen {
         // up to browse.
         self.row_rects.clear();
         if let Some(&first) = all_rows.first() {
-            let heading = (first == RowKind::Playlist).then(|| playing_list(cx, &self.video_id).map(|q| list_line(q, &self.video_id))).flatten();
+            let heading = (first != RowKind::Suggestions).then(|| row_heading(first, cx, &self.video_id));
             if let Some(sel) = self.sugg_sel {
                 let at = 1000.0 + dy;
                 if let Some(h) = &heading {
@@ -1892,7 +1892,7 @@ impl PlayerScreen {
                 // From the playing video on in the playlist (its Shuffle button left out).
                 let skip = match first {
                     RowKind::Playlist => playing_col(cx, &self.video_id).unwrap_or(0),
-                    RowKind::Suggestions => 0,
+                    RowKind::Suggestions | RowKind::Queue => 0,
                 };
                 let n = row_len(first, cx, &self.video_id);
                 let peek: Vec<yt_core::model::Item> = (skip..n.min(skip + 5))
@@ -2057,6 +2057,8 @@ fn list_line(q: &PlayQueue, current: &str) -> String {
 /// The rows under the controls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RowKind {
+    /// "Play next": the queued videos still to come, in their order.
+    Queue,
     /// The playing playlist in play order, after its Shuffle button (not for a mix).
     Playlist,
     Suggestions,
@@ -2073,6 +2075,9 @@ enum Tile {
 /// the suggestions.
 fn rows(cx: &Cx<'_, YtHost>, current: &str) -> Vec<RowKind> {
     let mut out = Vec::new();
+    if !queued(cx, current).is_empty() {
+        out.push(RowKind::Queue);
+    }
     if playing_list(cx, current).is_some() {
         out.push(RowKind::Playlist);
     }
@@ -2080,6 +2085,20 @@ fn rows(cx: &Cx<'_, YtHost>, current: &str) -> Vec<RowKind> {
         out.push(RowKind::Suggestions);
     }
     out
+}
+
+/// The videos of "Play next" still to come (the playing one left out), in their order.
+fn queued(cx: &Cx<'_, YtHost>, current: &str) -> Vec<yt_core::model::Item> {
+    cx.views.store.play_next.iter().filter(|v| v.video_id != current).map(yt_core::local_playlists::Video::to_item).collect()
+}
+
+/// A row's heading: the playlist's line, "Play next", or "Suggestions".
+fn row_heading(kind: RowKind, cx: &Cx<'_, YtHost>, current: &str) -> String {
+    match (kind, playing_list(cx, current)) {
+        (RowKind::Queue, _) => crate::i18n::tr("Play next").to_string(),
+        (RowKind::Playlist, Some(q)) => list_line(q, current),
+        _ => crate::i18n::tr("Suggestions").to_string(),
+    }
 }
 
 /// The playlist row starts with its Shuffle button (a finite list of more than one video).
@@ -2090,6 +2109,7 @@ fn shuffle_offset(q: &PlayQueue) -> usize {
 /// The number of cards in a row.
 fn row_len(kind: RowKind, cx: &Cx<'_, YtHost>, current: &str) -> usize {
     match kind {
+        RowKind::Queue => queued(cx, current).len(),
         RowKind::Playlist => playing_list(cx, current).map_or(0, |q| q.len() + shuffle_offset(q)),
         RowKind::Suggestions => suggestions(cx).len(),
     }
@@ -2124,6 +2144,7 @@ fn tile(kind: RowKind, cx: &Cx<'_, YtHost>, current: &str, col: usize) -> Option
             })
         }
         RowKind::Suggestions => suggestions(cx).into_iter().nth(col).map(Tile::Video),
+        RowKind::Queue => queued(cx, current).into_iter().nth(col).map(Tile::Video),
     }
 }
 
@@ -2187,14 +2208,14 @@ impl PlayerScreen {
         // Two rows: the title higher, so that each row's raised card and caption (347 px from its
         // top) stay clear of the next row's heading.
         let (title_y, tops): (f32, &[f32]) = if all.len() > 1 { (56.0, &[250.0, 708.0]) } else { (90.0, &[560.0]) };
+        // Three rows (Play next, the playlist, the suggestions): two at a time, the browsed one
+        // and the one above it.
+        let first = self.sugg_row(cx).unwrap_or(0).saturating_sub(1).min(all.len().saturating_sub(2));
         ui::glide(p, m, &st.title, 96.0, title_y, 1728.0, 48, ui::WHITE, true, ui::GLIDE_PLAYER_TITLE);
         ui::text_raw(p, &st.author, 96.0, title_y + 66.0, 28, ui::DIM, ui::ALIGN_LEFT, false);
         self.row_rects.clear();
-        for (r, (kind, y)) in all.iter().zip(tops).enumerate() {
-            let heading = match (kind, playing_list(cx, &self.video_id)) {
-                (RowKind::Playlist, Some(q)) => list_line(q, &self.video_id),
-                _ => crate::i18n::tr("Suggestions").to_string(),
-            };
+        for ((r, kind), y) in all.iter().enumerate().skip(first).zip(tops) {
+            let heading = row_heading(*kind, cx, &self.video_id);
             let on = *kind == self.sugg_kind;
             ui::text_raw(p, &heading, 96.0, y - 58.0, if on { 36 } else { 30 }, if on { ui::WHITE } else { ui::DIM }, ui::ALIGN_LEFT, true);
             self.draw_row(p, m, cx, r, self.sugg_sel.filter(|_| on), *y);
@@ -2209,7 +2230,7 @@ impl PlayerScreen {
         let n = row_len(kind, cx, &self.video_id);
         let playing = match kind {
             RowKind::Playlist => playing_col(cx, &self.video_id),
-            RowKind::Suggestions => None,
+            RowKind::Suggestions | RowKind::Queue => None,
         };
         let focus = sel.or(playing).unwrap_or(0);
         let current = self.video_id.clone();
@@ -2230,7 +2251,7 @@ struct SuggMotion {
 }
 
 thread_local! {
-    static SUGG_MOTION: std::cell::RefCell<[Option<SuggMotion>; 2]> = const { std::cell::RefCell::new([None, None]) };
+    static SUGG_MOTION: std::cell::RefCell<[Option<SuggMotion>; 3]> = const { std::cell::RefCell::new([None, None, None]) };
 }
 
 /// Moves `x` toward `to` for `dt` seconds (a critically damped ease without overshoot);

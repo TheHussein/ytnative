@@ -146,6 +146,7 @@ impl FeedScreen {
             FeedKey::Section(s) => tr(s.title()).into(),
             FeedKey::Related(_) => tr("Up next").into(),
             FeedKey::Group(id) => cx.views.store.groups.iter().find(|g| &g.0 == id).map(|g| g.1.clone()).unwrap_or_else(|| tr("Group").into()),
+            FeedKey::Local(_) if self.key.is_queue() => tr("Play next").into(),
             FeedKey::Local(id) => cx.views.store.local.get(id).map(|l| l.title.clone()).unwrap_or_else(|| tr("Playlist").into()),
         }
     }
@@ -225,6 +226,16 @@ impl Machine<YtHost> for FeedScreen {
                 }
                 return Handled::Yes;
             }
+            ScreenEvent::Activate(SHUFFLE_BTN) if self.key.is_queue() => {
+                fx.push(Fx::App(YtFx::PlayNextClear));
+                return Handled::Yes;
+            }
+            ScreenEvent::Activate(PLAY_BTN) if self.key.is_queue() => {
+                if let Some(v) = cx.views.store.play_next.first() {
+                    common::play_from_queue(&v.video_id, fx);
+                }
+                return Handled::Yes;
+            }
             ScreenEvent::Activate(e @ (PLAY_BTN | SHUFFLE_BTN)) => {
                 self.play_all(*e == SHUFFLE_BTN, cx, fx);
                 return Handled::Yes;
@@ -266,7 +277,9 @@ impl Machine<YtHost> for FeedScreen {
         match self.grid.on(ev, cx, &src, fx) {
             Some(CardEvent::Activate(e)) => {
                 if let Some(card) = cx.views.store.card(e) {
-                    if let Some(pl) = playlist_of(&self.key) {
+                    if let Some(v) = card.video_id().filter(|_| self.key.is_queue()) {
+                        common::play_from_queue(v, fx);
+                    } else if let Some(pl) = playlist_of(&self.key) {
                         common::open_card_in_playlist(card, src.cards, pl, &self.title(cx), fx);
                     } else {
                         common::open_card_in(card, src.cards, fx);
@@ -391,6 +404,11 @@ impl Screen<YtHost> for FeedScreen {
             let focused = cx.focus.current.is_some_and(|k| k.elem == e);
             ui::fill(p, r, 25.0, if focused { ui::WHITE } else { [1.0, 1.0, 1.0, 0.16] });
             let ink = if focused { [0.0, 0.0, 0.0, 1.0] } else { ui::WHITE };
+            // The "Play next" page's second button empties the queue (no icon).
+            if e == SHUFFLE_BTN && self.key.is_queue() {
+                ui::text(p, "Clear", r.x + r.w / 2.0, r.y + 10.0, 26, ink, ui::ALIGN_CENTER, true);
+                continue;
+            }
             let (icon, label) = if e == PLAY_BTN { (ui::icon::Kind::Play, "Play all") } else { (ui::icon::Kind::Shuffle, "Shuffle") };
             let tw = f.measure.width_str(crate::i18n::tr(label), 26, true);
             let x = r.x + (r.w - tw - 38.0) / 2.0;

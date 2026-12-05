@@ -127,6 +127,10 @@ Everything SmartTube users expect, rebuilt for webOS:
 - Subtitles with size, colour, font, bold, outline / shadow / box styles and auto-translate.
 - Comments in a side panel (the video shrinks beside it) with replies, and **live chat** beside
   live streams, each message with the time it was sent.
+- **Play next queue**: "Play next" in a video's menu lines videos up to play one after another.
+  While some are queued, **Play next** in the sidebar lists them (Play all, Clear; hold OK to
+  move or remove one), and the player shows them in a row of their own above the playlist and
+  the suggestions. "Pause / close after each video" waits until the queue is done.
 - Sleep timer: a countdown set in the player's options that runs across the next videos, warns a
   minute before and pauses playback.
 - CH+ / CH- and fast-forward / rewind can be set to video, seek, speed or chapter; optional seek

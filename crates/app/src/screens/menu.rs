@@ -60,6 +60,8 @@ enum Act {
     AddToGroup(Option<String>, String, String, Option<String>),
     Unpin(String),
     SearchFor(String),
+    /// Move a video within "Play next".
+    QueueMove(String, Move),
     /// "More from" on a card whose menu loads later: (panel, params, channel name).
     MoreFrom(String, String, String),
     User(UserAction),
@@ -425,8 +427,9 @@ impl MenuScreen {
         // watch page's playlist window), else a bare card for it: never a menu with nothing in it.
         let w = cx.views.player.extras.watch.as_ref();
         let queue = cx.views.store.play_queue.as_ref();
-        let item = w
-            .and_then(|w| w.suggestions.iter().flat_map(|s| s.items.iter()).find(|it| it.id == video_id).cloned())
+        let queued = cx.views.store.play_next.iter().find(|v| v.video_id == video_id).map(yt_core::local_playlists::Video::to_item);
+        let item = queued
+            .or_else(|| w.and_then(|w| w.suggestions.iter().flat_map(|s| s.items.iter()).find(|it| it.id == video_id).cloned()))
             .or_else(|| queue.and_then(|q| q.info.get(video_id).cloned()))
             .or_else(|| w.and_then(|w| w.playlist.as_ref()).and_then(|p| p.items.iter().find(|it| it.id == video_id).cloned()))
             .or_else(|| {
@@ -447,6 +450,15 @@ impl MenuScreen {
         });
         let mut m = Self::of_card(entry, card.as_ref(), cx);
         m.over_player = true;
+        // A video of "Play next" (the player's row of it): moved within the queue, under "Remove
+        // from Play next".
+        let mut moves = Vec::new();
+        queue_moves(&mut moves, video_id, cx);
+        let at = m.acts.iter().position(|(_, a)| matches!(a, Act::PlayNext(_, false))).map_or_else(
+            || m.acts.iter().rposition(|(_, a)| matches!(a, Act::Close)).unwrap_or(m.acts.len()),
+            |i| i + 1,
+        );
+        m.acts.splice(at..at, moves.into_iter().map(|(_, l, a)| (l, a)));
         // A video of the playing playlist: its shuffle, and a new random order, before Close.
         let in_queue = queue.is_some_and(|q| q.items.iter().any(|v| v == video_id));
         if in_queue && super::player::playlist_shuffle(cx).is_some() {
@@ -483,6 +495,10 @@ impl MenuScreen {
                     FeedKey::Local(id) if f.cards.iter().any(|c| c.elem == elem) => Some(id.clone()),
                     _ => None,
                 });
+                // A video on the "Play next" page: moved within the queue.
+                if in_list.as_deref() == Some(crate::store::QUEUE_ID) {
+                    queue_moves(&mut tagged, v, cx);
+                }
                 if let Some(list) = in_list.as_ref().and_then(|id| store.local.get(id)) {
                     if let Some(i) = list.items.iter().position(|x| x.video_id == v) {
                         let (id, vid) = (list.id.clone(), v.to_string());
@@ -975,6 +991,10 @@ impl MenuScreen {
             Act::MoreFrom(panel_id, params, channel) => {
                 fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
                 fx.push(Fx::App(YtFx::MoreFrom { panel_id: panel_id.clone(), params: params.clone(), channel: channel.clone() }));
+            }
+            Act::QueueMove(video_id, to) => {
+                fx.push(Fx::App(YtFx::PlayNextMove { video_id: video_id.clone(), to: *to }));
+                fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
             }
             Act::SearchFor(q) => {
                 fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
@@ -1584,5 +1604,20 @@ mod tests {
         for (k, v) in SPEEDS.iter().enumerate() {
             assert_eq!(step_speed(1.0, k as i32 - one), *v);
         }
+    }
+}
+
+/// Move to the top / up / down within "Play next", for a video in it (as the card menu of a
+/// playlist on this TV offers them).
+fn queue_moves(out: &mut Vec<(&'static str, String, Act)>, video_id: &str, cx: &Cx<'_, YtHost>) {
+    let q = &cx.views.store.play_next;
+    let Some(i) = q.iter().position(|v| v.video_id == video_id) else { return };
+    let v = video_id.to_string();
+    if i > 0 {
+        out.push(("tv_order", tr("Move to the top").to_string(), Act::QueueMove(v.clone(), Move::Top)));
+        out.push(("tv_order", tr("Move up").to_string(), Act::QueueMove(v.clone(), Move::Up)));
+    }
+    if i + 1 < q.len() {
+        out.push(("tv_order", tr("Move down").to_string(), Act::QueueMove(v, Move::Down)));
     }
 }

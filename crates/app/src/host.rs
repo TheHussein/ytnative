@@ -246,6 +246,9 @@ pub enum YtFx {
     /// Shuffle the playing playlist (the playing video stays; every other plays once), or back to
     /// its own order from the playing video.
     ShuffleQueue(bool),
+    /// "More from" on a card whose YouTube menu loads later (Home): the menu is fetched for its
+    /// "Go to channel", whose page then opens; without one, a search for `channel` (#46).
+    MoreFrom { panel_id: String, params: String, channel: String },
     /// A YouTube playlist page's Shuffle: draw its first video from the whole playlist, not only
     /// the videos loaded so far; the app then opens the player on it (`AppRig::shuffle_start`).
     ShufflePlaylist { playlist_id: String, title: String, rand: u64 },
@@ -328,6 +331,9 @@ pub enum YtMsg {
     /// not be had, the shuffle starts from the videos on the page). Delivered to the app itself
     /// (`Rig::deliver`), not to a screen.
     ShuffleStart(String, Option<yt_core::playlist::RandomStart>),
+    /// "More from": the channel's name and its page (None: not found, the name is searched for).
+    /// Delivered to the app itself.
+    MoreFrom(String, Option<String>),
 }
 
 /// Snapshot of playback state for the screens, refreshed once per frame.
@@ -433,6 +439,8 @@ enum Work {
     /// A window of the play queue's YouTube playlist (`asked`: the token it was asked with, None
     /// for its first), or the error, for the queue `gen` (`AppRig::queue_gen`) it was asked for.
     Queue { gen: u64, playlist_id: String, asked: Option<String>, result: Result<QueueWindow, String> },
+    /// "More from": the channel's name and its page from the card's menu (None: none).
+    MoreFrom(String, Option<String>),
     /// A playlist page's Shuffle: its first video from the whole playlist, or the error.
     ShuffleStart { playlist_id: String, result: Result<yt_core::playlist::RandomStart, String> },
     /// A block of the play queue's playlist loaded by position (a long playlist shuffled by
@@ -1506,6 +1514,7 @@ impl AppRig {
                 }
                 Work::Queue { gen, playlist_id, asked, result } => self.queue_window(gen, playlist_id, asked, result),
                 Work::QueueBlock { gen, playlist_id, block, result } => self.queue_block(gen, playlist_id, block, result),
+                Work::MoreFrom(channel, id) => out.push((addr, YtMsg::MoreFrom(channel, id))),
                 Work::ShuffleStart { playlist_id, result } => {
                     if let Err(e) = &result {
                         crate::log(&format!("shuffle {playlist_id}: {e}"));
@@ -2172,6 +2181,15 @@ impl Rig<YtHost> for AppRig {
                 self.shuffle_start(playlist_id, first.clone(), fx);
                 Handled::Yes
             }
+            YtMsg::MoreFrom(channel, id) => {
+                use plx_machine::machine::{Fx, NavOp};
+                let to = match id {
+                    Some(id) => YtArg::Feed(FeedKey::browse(id, None)),
+                    None => YtArg::Feed(FeedKey::Search { query: channel.clone(), params: None }),
+                };
+                fx.push(Fx::Nav(NavOp::Push(to)));
+                Handled::Yes
+            }
             _ => Handled::No,
         }
     }
@@ -2692,6 +2710,23 @@ impl Rig<YtHost> for AppRig {
                 }
             }
             YtFx::ShuffleCancel => self.shuffle_pending = None,
+            YtFx::MoreFrom { panel_id, params, channel } => {
+                let addr = Addr { to: MachineId::Cache, req: self.next_addr(from).req };
+                let (session, done) = (self.session.clone(), self.done.clone());
+                let spawned = plx_base::task::spawn("more-from", move || {
+                    let id = with_session(&session, |s| s.menu_panel(&panel_id, &params)).ok().and_then(|menu| {
+                        menu.into_iter().find_map(|m| match m.command {
+                            yt_core::actions::MenuCommand::Browse { browse_id, .. } if m.kind == yt_core::actions::MenuKind::GoToChannel => Some(browse_id),
+                            _ => None,
+                        })
+                    });
+                    done.lock().unwrap().push((addr, Work::MoreFrom(channel, id)));
+                    plx_machine::present::wake_from_worker();
+                });
+                if spawned.is_none() {
+                    crate::log("more-from: could not start worker thread");
+                }
+            }
             YtFx::ShuffleQueue(on) => {
                 let (v, seed) = (self.player_view.video_id.clone(), crate::play_queue::seed(self.now_ms));
                 if let Some(q) = &mut self.store.play_queue {

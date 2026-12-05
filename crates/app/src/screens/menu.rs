@@ -60,6 +60,8 @@ enum Act {
     AddToGroup(Option<String>, String, String, Option<String>),
     Unpin(String),
     SearchFor(String),
+    /// "More from" on a card whose menu loads later: (panel, params, channel name).
+    MoreFrom(String, String, String),
     User(UserAction),
     Comments(String),
     /// A card's video: its info page (description, chapters).
@@ -589,7 +591,16 @@ impl MenuScreen {
                     yt_core::actions::MenuCommand::Browse { browse_id, .. } if m.kind == yt_core::actions::MenuKind::GoToChannel => Some(browse_id.clone()),
                     _ => None,
                 });
-                let more = channel_page.map_or_else(|| Act::SearchFor(ch.clone()), Act::OpenChannel);
+                // A Home card's menu loads later: it is fetched for the channel's page then.
+                let lazy = card.item.menu.iter().find_map(|m| match &m.command {
+                    yt_core::actions::MenuCommand::Panel { panel_id, params } if m.kind == yt_core::actions::MenuKind::More => Some((panel_id.clone(), params.clone())),
+                    _ => None,
+                });
+                let more = match (channel_page, lazy) {
+                    (Some(id), _) => Act::OpenChannel(id),
+                    (None, Some((panel_id, params))) => Act::MoreFrom(panel_id, params, ch.clone()),
+                    (None, None) => Act::SearchFor(ch.clone()),
+                };
                 tagged.push(("more_from", tr("More from {}").replace("{}", ch), more));
                 if cx.views.store.settings.blocked_channels.contains(ch) {
                     tagged.push(("block", tr("Unblock {}").replace("{}", ch), Act::UnblockChannel(ch.clone())));
@@ -960,6 +971,10 @@ impl MenuScreen {
             Act::OpenChannel(id) | Act::OpenPlaylist(id) => {
                 fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
                 fx.push(Fx::Nav(NavOp::Push(YtArg::Feed(FeedKey::browse(id, None)))));
+            }
+            Act::MoreFrom(panel_id, params, channel) => {
+                fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
+                fx.push(Fx::App(YtFx::MoreFrom { panel_id: panel_id.clone(), params: params.clone(), channel: channel.clone() }));
             }
             Act::SearchFor(q) => {
                 fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));

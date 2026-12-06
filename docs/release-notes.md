@@ -1,2 +1,3 @@
 - Fixed: Search no longer crashes on TVs whose system lacks the keyboard interface the TV keyboard needs (the LG G6 with webOS 26): there Search uses ytnative's own keys (#49)
 - Fixed: the player's controls remember the button you were on: they open again on it after hiding by themselves, and closing a menu or page a button opened (comments, chapters, speed, subtitles, Options, Search, the channel...) puts you back on that button rather than on the seek bar (#48)
+- Fixed: DeArrow's crowd-sourced thumbnails show on the TV; they come as WebP images, which ytnative could not open, so those cards had no picture

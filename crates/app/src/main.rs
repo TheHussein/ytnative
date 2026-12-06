@@ -268,7 +268,6 @@ fn main() {
         plx_platform::tv::launch::offer(&arg);
     }
     yt_core::paths::set_data_dir(data_dir());
-    textin::check_crash_mark();
     log("ytnative: boot");
 
     unsafe {
@@ -406,9 +405,10 @@ fn main() {
                 // Not on a TV whose compositor lacks the keyboard's interface: LG's SDL crashes
                 // there (#49).
                 Some(true) if !wl::has_text_model() => textin::note_unavailable(),
-                // Not where it crashed the app before (a G6 that offers it, #49): a mark on disk
-                // brackets the call.
-                Some(true) if textin::crashed() => {}
+                // Not when the "Search keyboard" setting says ytnative's (turned so by itself where
+                // the call crashed the app before, a G6 that offers the interface, #49: a mark on
+                // disk brackets the call).
+                Some(true) if !textin::wanted() => {}
                 Some(true) => {
                     textin::mark_opening(true);
                     sdl::SDL_StartTextInput();

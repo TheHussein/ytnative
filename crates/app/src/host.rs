@@ -595,6 +595,12 @@ impl AppRig {
     pub fn new() -> Self {
         let mut settings = Settings::load();
         crate::device::apply_once(&mut settings);
+        // The TV's keyboard crashed the app on this TV (#49): ytnative's keys, shown in Settings.
+        if crate::textin::check_crash_mark() && settings.tv_keyboard {
+            settings.tv_keyboard = false;
+            settings.save();
+        }
+        crate::textin::set_wanted(settings.tv_keyboard);
         let store = Store::new(settings);
         let mut rig = AppRig {
             video_target: [0.0, 0.0, 1920.0, 1080.0],
@@ -2526,6 +2532,7 @@ impl Rig<YtHost> for AppRig {
             YtFx::EditSettings(f) => {
                 let kept = self.store.settings.keep_play_next;
                 let searches = self.store.settings.search_history;
+                let tv_keyboard = self.store.settings.tv_keyboard;
                 let audio_only = self.store.settings.audio_only;
                 let recommendations = crate::recommended::wanted(&self.store.settings);
                 let continue_row = self.store.settings.continue_watching_home;
@@ -2539,6 +2546,13 @@ impl Rig<YtHost> for AppRig {
                 // in the option's change: the settings screen runs that on copies.)
                 if searches && !self.store.settings.search_history {
                     let _ = yt_core::search_history::clear();
+                }
+                // "Search keyboard": the TV's chosen again forgets that it crashed the app (#49).
+                if self.store.settings.tv_keyboard != tv_keyboard {
+                    crate::textin::set_wanted(self.store.settings.tv_keyboard);
+                    if self.store.settings.tv_keyboard {
+                        crate::textin::clear_crash_mark();
+                    }
                 }
                 // "Audio only" changed in the settings: it decides again, over a player switch.
                 if self.store.settings.audio_only != audio_only {

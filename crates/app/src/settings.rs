@@ -491,6 +491,9 @@ pub struct Settings {
     pub watch_history: String,
     /// Searches are recorded (off: the history is cleared and nothing is recorded).
     pub search_history: bool,
+    /// Search types on the TV's own keyboard (where the TV has one); off: ytnative's keys. Switched
+    /// off by itself when the TV's keyboard crashed the app (#49, `textin::check_crash_mark`).
+    pub tv_keyboard: bool,
     // Interface
     pub sections: Vec<String>,
     /// Video titles as their uploader wrote them (oEmbed), not YouTube's translation of them.
@@ -667,6 +670,7 @@ impl Default for Settings {
             blocked_channels: Vec::new(),
             watch_history: "auto".into(),
             search_history: true,
+            tv_keyboard: true,
             pinned: Vec::new(),
             section_names: Vec::new(),
             original_titles: false,

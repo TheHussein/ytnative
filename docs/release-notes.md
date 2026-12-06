@@ -1,1 +1,2 @@
-- Fixed: Search no longer crashes again and again on TVs whose own keyboard crashes the app (the LG G6 with webOS 26): if the TV's keyboard closes the app, ytnative notices on the next start and Search uses ytnative's own keys from then on (#49)
+- Fixed: Search no longer crashes again and again on TVs whose own keyboard crashes the app (the LG G6 with webOS 26): if the TV's keyboard closes the app, ytnative notices on the next start and switches Search to its own keyboard (#49)
+- New: Settings > Interface > Search keyboard: type searches on the TV's keyboard (the default, where the TV has one) or on ytnative's own

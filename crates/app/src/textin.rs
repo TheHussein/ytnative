@@ -16,13 +16,30 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SEEN: AtomicBool = AtomicBool::new(false);
 /// It was asked for and never came up: this TV has none (Search keeps ytnative's own keys).
 static MISSING: AtomicBool = AtomicBool::new(false);
-/// It ended an earlier run of the app on this TV (`check_crash_mark`): never asked for again.
-static CRASHED: AtomicBool = AtomicBool::new(false);
+/// The compositor lacks the keyboard's interface (`wl::has_text_model`): no TV keyboard at all.
+static NO_INTERFACE: AtomicBool = AtomicBool::new(false);
+/// The "Search keyboard" setting: the TV's (true) or ytnative's.
+static WANTED: AtomicBool = AtomicBool::new(true);
 
 /// Search uses the TV's keyboard alone (on the TV, unless it never came up). The simulator keeps
 /// ytnative's keys.
 pub fn exclusive() -> bool {
-    cfg!(not(windows)) && !MISSING.load(Ordering::SeqCst)
+    cfg!(not(windows)) && wanted() && !MISSING.load(Ordering::SeqCst)
+}
+
+/// The "Search keyboard" setting (host: at start and when it changes).
+pub fn set_wanted(tv: bool) {
+    WANTED.store(tv, Ordering::SeqCst);
+}
+
+/// The TV's keyboard may be asked for (the setting).
+pub fn wanted() -> bool {
+    WANTED.load(Ordering::SeqCst)
+}
+
+/// The TV has a keyboard to choose (Settings shows "Search keyboard" only then).
+pub fn possible() -> bool {
+    !NO_INTERFACE.load(Ordering::SeqCst)
 }
 
 /// Main loop: the keyboard is on screen.
@@ -40,13 +57,16 @@ pub fn note_missing() {
 /// Main loop: the TV cannot open its keyboard safely (`wl::has_text_model`): Search keeps
 /// ytnative's own keys for the rest of the run.
 pub fn note_unavailable() {
+    NO_INTERFACE.store(true, Ordering::SeqCst);
     MISSING.store(true, Ordering::SeqCst);
 }
 
 // A crash guard (#49): LG's SDL crashed inside `SDL_StartTextInput` on a webOS 26 G6 whose
 // compositor does offer the keyboard's interface, so no check made beforehand can tell. The
 // call is bracketed by a mark on disk ("open" before, "ok" after); a run that finds "open" was
-// ended by that call, and the TV's keyboard is not asked for again on that TV ("crashed").
+// ended by that call, and records "crashed". While the mark says so, the "Search keyboard"
+// setting is turned to ytnative's keys at every start (a settings file that could not be saved
+// does not bring the crash back); choosing the TV's keyboard again in Settings clears it.
 // The mark goes in the data folder, or in /tmp where that folder takes no new files (webOS 26,
 // #13): /tmp keeps it until the TV restarts.
 
@@ -64,27 +84,28 @@ fn write_mark(v: &str) {
     }
 }
 
-/// Start-up (after the data folder is set): a TV whose keyboard crashed the app keeps ytnative's
-/// own keys.
-pub fn check_crash_mark() {
+/// Start-up (after the data folder is set): the TV's keyboard crashed the app on this TV, and the
+/// setting must be ytnative's keys.
+pub fn check_crash_mark() -> bool {
     if cfg!(windows) {
-        return;
+        return false;
     }
-    let read = |p: &std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
-    let states: Vec<String> = marks().iter().map(read).collect();
+    let states: Vec<String> = marks().iter().map(|p| std::fs::read_to_string(p).unwrap_or_default()).collect();
     if states.iter().any(|s| s == "open") {
         crate::log("textin: the TV keyboard ended the last run; Search uses ytnative's keys");
         write_mark("crashed");
     }
-    if states.iter().any(|s| s == "open" || s == "crashed") {
-        CRASHED.store(true, Ordering::SeqCst);
-        MISSING.store(true, Ordering::SeqCst);
-    }
+    states.iter().any(|s| s == "open" || s == "crashed")
 }
 
-/// The TV's keyboard crashed the app on this TV before.
-pub fn crashed() -> bool {
-    CRASHED.load(Ordering::SeqCst)
+/// Settings: the TV's keyboard chosen again; the crash is forgotten.
+pub fn clear_crash_mark() {
+    for p in marks().iter().filter(|p| !cfg!(windows) && p.is_file()) {
+        let _ = yt_core::fsutil::write_atomic(p, b"ok");
+    }
+    if !NO_INTERFACE.load(Ordering::SeqCst) {
+        MISSING.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Main loop: around `SDL_StartTextInput` (`true` before, `false` once it returned).

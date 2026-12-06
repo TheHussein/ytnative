@@ -488,6 +488,12 @@ fn items(page: SettingsPage, s: &Settings) -> Vec<Item> {
                 s.home_recommendations = !s.home_recommendations
             }),
             ];
+            // Only where the TV has a keyboard to choose (`textin::possible`).
+            if crate::textin::possible() {
+                v.push(Opt("Search keyboard", |s| (if s.tv_keyboard { "The TV's keyboard" } else { "ytnative's keyboard" }).into(), |s, _| {
+                    s.tv_keyboard = !s.tv_keyboard
+                }));
+            }
             // One toggle per sidebar section.
             macro_rules! section_toggle {
                 ($label:expr, $sec:expr) => {

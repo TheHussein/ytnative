@@ -16,6 +16,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SEEN: AtomicBool = AtomicBool::new(false);
 /// It was asked for and never came up: this TV has none (Search keeps ytnative's own keys).
 static MISSING: AtomicBool = AtomicBool::new(false);
+/// It ended an earlier run of the app on this TV (`check_crash_mark`): never asked for again.
+static CRASHED: AtomicBool = AtomicBool::new(false);
 
 /// Search uses the TV's keyboard alone (on the TV, unless it never came up). The simulator keeps
 /// ytnative's keys.
@@ -39,6 +41,57 @@ pub fn note_missing() {
 /// ytnative's own keys for the rest of the run.
 pub fn note_unavailable() {
     MISSING.store(true, Ordering::SeqCst);
+}
+
+// A crash guard (#49): LG's SDL crashed inside `SDL_StartTextInput` on a webOS 26 G6 whose
+// compositor does offer the keyboard's interface, so no check made beforehand can tell. The
+// call is bracketed by a mark on disk ("open" before, "ok" after); a run that finds "open" was
+// ended by that call, and the TV's keyboard is not asked for again on that TV ("crashed").
+// The mark goes in the data folder, or in /tmp where that folder takes no new files (webOS 26,
+// #13): /tmp keeps it until the TV restarts.
+
+const MARK: &str = "tv-keyboard";
+
+fn marks() -> [std::path::PathBuf; 2] {
+    [yt_core::paths::data_file(MARK), std::env::temp_dir().join(format!("ytnative-{MARK}"))]
+}
+
+fn write_mark(v: &str) {
+    for p in marks() {
+        if yt_core::fsutil::write_atomic(&p, v.as_bytes()).is_ok() {
+            return;
+        }
+    }
+}
+
+/// Start-up (after the data folder is set): a TV whose keyboard crashed the app keeps ytnative's
+/// own keys.
+pub fn check_crash_mark() {
+    if cfg!(windows) {
+        return;
+    }
+    let read = |p: &std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    let states: Vec<String> = marks().iter().map(read).collect();
+    if states.iter().any(|s| s == "open") {
+        crate::log("textin: the TV keyboard ended the last run; Search uses ytnative's keys");
+        write_mark("crashed");
+    }
+    if states.iter().any(|s| s == "open" || s == "crashed") {
+        CRASHED.store(true, Ordering::SeqCst);
+        MISSING.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The TV's keyboard crashed the app on this TV before.
+pub fn crashed() -> bool {
+    CRASHED.load(Ordering::SeqCst)
+}
+
+/// Main loop: around `SDL_StartTextInput` (`true` before, `false` once it returned).
+pub fn mark_opening(on: bool) {
+    if !cfg!(windows) {
+        write_mark(if on { "open" } else { "ok" });
+    }
 }
 
 /// Ask for the TV's keyboard (from a screen; started on the next frame).

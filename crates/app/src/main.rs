@@ -268,6 +268,7 @@ fn main() {
         plx_platform::tv::launch::offer(&arg);
     }
     yt_core::paths::set_data_dir(data_dir());
+    textin::check_crash_mark();
     log("ytnative: boot");
 
     unsafe {
@@ -405,8 +406,13 @@ fn main() {
                 // Not on a TV whose compositor lacks the keyboard's interface: LG's SDL crashes
                 // there (#49).
                 Some(true) if !wl::has_text_model() => textin::note_unavailable(),
+                // Not where it crashed the app before (a G6 that offers it, #49): a mark on disk
+                // brackets the call.
+                Some(true) if textin::crashed() => {}
                 Some(true) => {
+                    textin::mark_opening(true);
                     sdl::SDL_StartTextInput();
+                    textin::mark_opening(false);
                     textin::set_active(true);
                     kb_since = now;
                 }

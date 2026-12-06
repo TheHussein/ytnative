@@ -348,6 +348,10 @@ pub struct Tile {
     /// read as a progress (the press dip taken back out: [`pop_progress`]), so a mark that opens with focus (the still footer's cue slot) rides the
     /// same motion as the pop and never needs a timer.
     pub pop: f32,
+    /// The card's width at rest (the style's), exact: `rect.w / scale` is not, as `rect` is snapped
+    /// to whole pixels, so text laid out at the resting width reads this one (a title wrapped at a
+    /// width that wobbles by a pixel through the pop moved its line break, frame to frame).
+    pub rest_w: f32,
 }
 
 /// What a section reports back from [`Shelf::on`] / [`Grid::on`]. One at most per call.

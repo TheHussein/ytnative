@@ -765,8 +765,9 @@ impl CardSource<YtHost> for CardsSrc<'_> {
             // Title (two lines) and channel / views / age under every thumbnail, as SmartTube does.
             let (r, c) = (tile.rect, &self.cards[i]);
             // The text is laid out at the card's RESTING width: the pop (and a press) must not
-            // re-wrap it.
-            let w0 = r.w / tile.scale.max(0.5) - 2.0 * PANEL_PAD;
+            // re-wrap it. The style's own width, not `r.w / scale`: `r` is snapped to whole pixels,
+            // and a title at the edge of fitting moved its line break as that wobbled.
+            let w0 = tile.rest_w - 2.0 * PANEL_PAD;
             if tile.focused {
                 // Drawn last, over the neighbours' captions (`draw_focused_caption`).
                 let screen = p.to_screen(r).0;

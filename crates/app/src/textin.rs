@@ -35,6 +35,12 @@ pub fn note_missing() {
     }
 }
 
+/// Main loop: the TV cannot open its keyboard safely (`wl::has_text_model`): Search keeps
+/// ytnative's own keys for the rest of the run.
+pub fn note_unavailable() {
+    MISSING.store(true, Ordering::SeqCst);
+}
+
 /// Ask for the TV's keyboard (from a screen; started on the next frame).
 pub fn show() {
     WANT.store(SHOW, Ordering::SeqCst);

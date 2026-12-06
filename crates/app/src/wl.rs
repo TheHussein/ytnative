@@ -55,6 +55,10 @@ pub fn grab(win: *mut c_void) {
                 DISPLAY.store(display, Ordering::Relaxed);
                 SURFACE.store(surface, Ordering::Relaxed);
             }
+            // Asked now, so Search already lays out ytnative's keys on a TV without the keyboard.
+            if !display.is_null() && !has_text_model() {
+                crate::textin::note_unavailable();
+            }
         }
         // The framebuffer's alpha: without it a clear to alpha 0 is no hole for the video plane.
         let mut alpha: c_int = -1;
@@ -71,6 +75,103 @@ pub fn grab(win: *mut c_void) {
         }
     }
     clear_opaque_region();
+}
+
+/// Whether the compositor offers `text_model_factory`, the TV keyboard's Wayland interface.
+/// LG's SDL opens the keyboard (`SDL_StartTextInput` -> `WebOSShowScreenKeyboard`) through it
+/// WITHOUT checking it was bound: its per-seat record is `malloc`ed and never cleared, and the
+/// factory field is set only when the registry announces the global. On a TV that does not (webOS
+/// 26, #49) SDL hands that uncleared field to `wl_proxy_get_user_data` and the app crashes
+/// (SIGSEGV). Asked once, on a queue of our own so SDL's events are not dispatched from here;
+/// `true` when it cannot be asked (no display yet, an old libwayland), as before.
+pub fn has_text_model() -> bool {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&a) = ANSWER.get() {
+        return a;
+    }
+    let display = DISPLAY.load(Ordering::Relaxed);
+    if display.is_null() {
+        return true;
+    }
+    let found = unsafe { registry_has(display, c"text_model_factory") };
+    log(&format!("wl: text_model_factory {}", match found {
+        Some(true) => "offered",
+        Some(false) => "NOT offered: the TV keyboard stays closed (Search uses ytnative's keys)",
+        None => "unknown",
+    }));
+    let a = found.unwrap_or(true);
+    let _ = ANSWER.set(a);
+    a
+}
+
+fn wl_sym<T>(name: &std::ffi::CStr) -> Option<T> {
+    let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    (!p.is_null()).then(|| unsafe { std::mem::transmute_copy(&p) })
+}
+
+#[repr(C)]
+struct RegistryListener {
+    global: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *const std::ffi::c_char, u32),
+    global_remove: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+}
+
+struct Lookup {
+    want: &'static std::ffi::CStr,
+    found: bool,
+}
+
+unsafe extern "C" fn on_global(data: *mut c_void, _reg: *mut c_void, _name: u32, iface: *const std::ffi::c_char, _ver: u32) {
+    let l = &mut *(data as *mut Lookup);
+    if !iface.is_null() && std::ffi::CStr::from_ptr(iface) == l.want {
+        l.found = true;
+    }
+}
+
+unsafe extern "C" fn on_global_remove(_data: *mut c_void, _reg: *mut c_void, _name: u32) {}
+
+static LISTENER: RegistryListener = RegistryListener { global: on_global, global_remove: on_global_remove };
+
+/// Whether the registry announces `iface`: a registry of our own on a private event queue, one
+/// roundtrip. `None` when this libwayland lacks the calls (proxy wrappers came in 1.11).
+unsafe fn registry_has(display: *mut c_void, iface: &'static std::ffi::CStr) -> Option<bool> {
+    type Ptr = *mut c_void;
+    let create_queue = wl_sym::<unsafe extern "C" fn(Ptr) -> Ptr>(c"wl_display_create_queue")?;
+    let destroy_queue = wl_sym::<unsafe extern "C" fn(Ptr)>(c"wl_event_queue_destroy")?;
+    let wrap = wl_sym::<unsafe extern "C" fn(Ptr) -> Ptr>(c"wl_proxy_create_wrapper")?;
+    let unwrap = wl_sym::<unsafe extern "C" fn(Ptr)>(c"wl_proxy_wrapper_destroy")?;
+    let set_queue = wl_sym::<unsafe extern "C" fn(Ptr, Ptr)>(c"wl_proxy_set_queue")?;
+    let construct = wl_sym::<unsafe extern "C" fn(Ptr, u32, *const c_void, ...) -> Ptr>(c"wl_proxy_marshal_constructor")?;
+    let add_listener = wl_sym::<unsafe extern "C" fn(Ptr, *const c_void, Ptr) -> c_int>(c"wl_proxy_add_listener")?;
+    let roundtrip = wl_sym::<unsafe extern "C" fn(Ptr, Ptr) -> c_int>(c"wl_display_roundtrip_queue")?;
+    let destroy = wl_sym::<unsafe extern "C" fn(Ptr)>(c"wl_proxy_destroy")?;
+    let registry_iface = libc::dlsym(libc::RTLD_DEFAULT, c"wl_registry_interface".as_ptr());
+    if registry_iface.is_null() {
+        return None;
+    }
+    let queue = create_queue(display);
+    if queue.is_null() {
+        return None;
+    }
+    let wrapper = wrap(display);
+    if wrapper.is_null() {
+        destroy_queue(queue);
+        return None;
+    }
+    set_queue(wrapper, queue);
+    // wl_display.get_registry (opcode 1); the registry inherits the wrapper's queue.
+    let registry = construct(wrapper, 1, registry_iface, std::ptr::null_mut::<c_void>());
+    let mut lookup = Lookup { want: iface, found: false };
+    let answer = if registry.is_null() {
+        None
+    } else {
+        add_listener(registry, &LISTENER as *const RegistryListener as *const c_void, &mut lookup as *mut Lookup as Ptr);
+        let ok = roundtrip(display, queue) >= 0;
+        destroy(registry);
+        ok.then_some(lookup.found)
+    };
+    unwrap(wrapper);
+    destroy_queue(queue);
+    answer
 }
 
 /// Dispatches pending default-context GLib work: SDL's registerApp replies (app lifecycle) are

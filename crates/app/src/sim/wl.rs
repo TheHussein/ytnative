@@ -14,6 +14,11 @@ pub fn grab(_win: *mut c_void) {}
 
 pub fn ls2_pump() {}
 
+/// The simulator has no TV keyboard to guard (`textin::exclusive` keeps ytnative's keys).
+pub fn has_text_model() -> bool {
+    true
+}
+
 fn nothing() {}
 
 fn go_home() {

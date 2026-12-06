@@ -402,6 +402,9 @@ fn main() {
             // The TV's keyboard, as the search screen asked; closed by the viewer (BACK on it), it
             // stops being text input.
             match textin::take_request() {
+                // Not on a TV whose compositor lacks the keyboard's interface: LG's SDL crashes
+                // there (#49).
+                Some(true) if !wl::has_text_model() => textin::note_unavailable(),
                 Some(true) => {
                     sdl::SDL_StartTextInput();
                     textin::set_active(true);

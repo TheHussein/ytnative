@@ -1,0 +1,1 @@
+- Fixed: Search no longer crashes on TVs whose system lacks the keyboard interface the TV keyboard needs (the LG G6 with webOS 26): there Search uses ytnative's own keys (#49)

@@ -81,11 +81,14 @@ pub struct PlayerScreen {
     /// YouTube style: where each control was drawn last frame (pointer hits), and the seek bar.
     yt_rects: Vec<(usize, Rect)>,
     yt_bar: Rect,
-    /// SmartTube style: the button each row had when the focus went from it to the seek bar
-    /// (upper, lower), where Up / Down from the bar go back to. As in SmartTube, Up opens the
-    /// hidden controls on the upper row and Down on the lower one (#42); Up on the upper row hides
-    /// them, so Up shows them and Up again hides them.
+    /// SmartTube style: the button last focused on each row (upper, lower), where Up / Down from
+    /// the bar go back to, and where the hidden controls open again: as in SmartTube, Up opens
+    /// them on the upper row and Down on the lower one (#42), on the button that was focused when
+    /// they hid (#48). Up on the upper row hides them, so Up shows them and Up again hides them.
     osd_mem: (usize, usize),
+    /// The button whose menu or page is open over the player: focused again when it closes
+    /// (`Uncover`), rather than the seek bar (#48).
+    osd_back: Option<usize>,
     /// SmartTube style: seeking from the bar shows only the bar and the times (and the storyboard
     /// frame), as SmartTube's compact mode does, until another key than the seek keys is pressed.
     compact: bool,
@@ -122,6 +125,7 @@ impl PlayerScreen {
             yt_rects: Vec::new(),
             yt_bar: Rect::new(0.0, 0.0, 0.0, 0.0),
             osd_mem: (OSD_PLAY, OSD_ROW_B),
+            osd_back: None,
             compact: false,
             seek_run: None,
             seek_repeat: false,
@@ -497,6 +501,23 @@ impl PlayerScreen {
 
     /// OSD button `i` pressed (pointer or OK); see [`osd_button`] for the order.
     fn press_osd(&mut self, i: usize, cx: &Cx<'_, YtHost>, fx: &mut Effects<'_, YtHost>) {
+        self.remember(i);
+        self.press_osd_inner(i, cx, fx);
+        // It opened a menu or a page (the selection went with it, the controls stay): back on
+        // this button when that closes. Not for the screen dim, which hides the controls.
+        self.osd_back = (self.osd_sel.is_none() && self.hud).then_some(i);
+    }
+
+    /// Button `i` is the last one focused on its row (`osd_mem`).
+    fn remember(&mut self, i: usize) {
+        if i < OSD_ROW_B {
+            self.osd_mem.0 = i;
+        } else if i < OSD_N {
+            self.osd_mem.1 = i;
+        }
+    }
+
+    fn press_osd_inner(&mut self, i: usize, cx: &Cx<'_, YtHost>, fx: &mut Effects<'_, YtHost>) {
         let st = cx.views.player;
         let pause_if_playing = |fx: &mut Effects<'_, YtHost>| {
             if st.phase == Phase::Playing {
@@ -670,6 +691,10 @@ impl Machine<YtHost> for PlayerScreen {
                 // Back from a menu (keys pressed there): the video details show again, the
                 // dimming timeout starts over.
                 self.last_key_ms = cx.views.now_ms;
+                // The button that opened it is focused again, not the seek bar (#48).
+                if let Some(i) = self.osd_back.take().filter(|_| self.sugg_sel.is_none()) {
+                    self.osd_sel = Some(i);
+                }
                 self.show_hud(cx, fx);
                 Handled::Yes
             }
@@ -948,12 +973,18 @@ impl Machine<YtHost> for PlayerScreen {
                 if let Some(sel) = self.osd_sel.filter(|_| !transport) {
                     let row = if sel < OSD_ROW_B { 0..OSD_ROW_B } else { OSD_ROW_B..OSD_N };
                     match key {
-                        Key::Left => self.osd_sel = Some(sel.saturating_sub(1).max(row.start)),
-                        Key::Right => self.osd_sel = Some((sel + 1).min(row.end - 1)),
+                        Key::Left => {
+                            self.osd_sel = Some(sel.saturating_sub(1).max(row.start));
+                            self.remember(sel.saturating_sub(1).max(row.start));
+                        }
+                        Key::Right => {
+                            self.osd_sel = Some((sel + 1).min(row.end - 1));
+                            self.remember((sel + 1).min(row.end - 1));
+                        }
                         // The seek bar lies between the two rows, as in SmartTube: Down from the
                         // upper row and Up from the lower one go to it.
                         Key::Down if sel < OSD_ROW_B => {
-                            self.osd_mem.0 = sel;
+                            self.remember(sel);
                             self.osd_sel = None;
                         }
                         Key::Down => {
@@ -970,9 +1001,7 @@ impl Machine<YtHost> for PlayerScreen {
                             return Handled::Yes;
                         }
                         Key::Up | Key::Back => {
-                            if sel >= OSD_ROW_B {
-                                self.osd_mem.1 = sel;
-                            }
+                            self.remember(sel);
                             self.osd_sel = None;
                         }
                         _ => {}
@@ -1089,9 +1118,10 @@ impl Machine<YtHost> for PlayerScreen {
                     }
                     (Key::Up, _) if !yt_style(cx) => {
                         // SmartTube style: Up on the seek bar goes to the upper row of buttons,
-                        // and Up on hidden controls shows them there, starting on play/pause
-                        // (SmartTube shows them and moves up from the bar at once, #42).
-                        self.osd_sel = Some(if self.hud { self.osd_mem.0 } else { OSD_PLAY });
+                        // and Up on hidden controls shows them there (SmartTube shows them and
+                        // moves up from the bar at once, #42), on the button last focused on it,
+                        // as SmartTube keeps it (#48).
+                        self.osd_sel = Some(self.osd_mem.0);
                         self.show_hud(cx, fx);
                         Handled::Yes
                     }
@@ -1121,8 +1151,9 @@ impl Machine<YtHost> for PlayerScreen {
                     }
                     (Key::Down, _) if !yt_style(cx) => {
                         // SmartTube style, on the seek bar: down to the lower row of buttons; on
-                        // hidden controls: shown on the lower row, at its first button (#42).
-                        self.osd_sel = Some(if self.hud { self.osd_mem.1 } else { OSD_ROW_B });
+                        // hidden controls: shown on the lower row (#42), on the button last
+                        // focused on it (#48).
+                        self.osd_sel = Some(self.osd_mem.1);
                         self.show_hud(cx, fx);
                         Handled::Yes
                     }

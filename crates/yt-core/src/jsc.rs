@@ -18,7 +18,18 @@ const SOLVER_LIB: &str = include_str!("../../../vendor/ejs/yt.solver.lib.min.js"
 const SOLVER_CORE: &str = include_str!("../../../vendor/ejs/yt.solver.core.min.js");
 /// Bumped when the solver scripts change, so cached preprocessed players made by the old ones are
 /// not reused.
-const SOLVER_VERSION: &str = "ejs-0.8.0";
+const SOLVER_VERSION: &str = "ejs-0.9.0";
+
+/// Between the two solver scripts: since ejs 0.9.0 the core asks for meriyah and astring through
+/// `require`, answered from the lib script's `lib` object, as yt-dlp's own glue does (ejs.py).
+const SOLVER_GLUE: &str = r#"function require(name) {
+  const result = (lib?.lib ?? lib)[name];
+  if (!result) throw `Missing library: ${name}`;
+  return result;
+}
+if (typeof structuredClone !== "function") {
+  globalThis.structuredClone = (x) => JSON.parse(JSON.stringify(x));
+}"#;
 
 /// The first parse of a ~2.5 MB player script takes a few seconds on a PC and far longer on a
 /// TV's CPU; anything past this is treated as a hung script.
@@ -74,7 +85,7 @@ pub fn eval(code: &str, timeout_secs: u32) -> Result<String> {
 
 /// Runs the solver on `input` (its JSON input, see vendor/ejs) and returns its output.
 fn run_solver(input: &Value, timeout_secs: u32) -> Result<Value> {
-    let code = format!("{SOLVER_LIB}\nObject.assign(globalThis, lib);\n{SOLVER_CORE}\nJSON.stringify(jsc({input}));\n");
+    let code = format!("{SOLVER_LIB}\n{SOLVER_GLUE}\n{SOLVER_CORE}\nJSON.stringify(jsc.default({input}));\n");
     let out: Value = serde_json::from_str(&eval(&code, timeout_secs)?).context("solver output is not JSON")?;
     if out["type"] == "error" {
         bail!("solver: {}", out["error"].as_str().unwrap_or("unknown error"));
@@ -373,7 +384,7 @@ mod tests {
 
     #[test]
     fn the_solver_scripts_load() {
-        let out = eval(&format!("{SOLVER_LIB}\nObject.assign(globalThis, lib);\n{SOLVER_CORE}\ntypeof jsc"), 30).unwrap();
+        let out = eval(&format!("{SOLVER_LIB}\n{SOLVER_GLUE}\n{SOLVER_CORE}\ntypeof jsc.default"), 30).unwrap();
         assert_eq!(out, "function");
     }
 

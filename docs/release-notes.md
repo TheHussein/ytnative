@@ -1,0 +1,1 @@
+- Changed: updated yt-dlp's YouTube challenge solver to ejs 0.9.0, which also handles YouTube's newer TV player

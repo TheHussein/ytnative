@@ -2,9 +2,10 @@
 
 **ytnative is basically [SmartTube](https://github.com/yuliskov/smarttube) ported to LG webOS TVs.**
 It is the same idea (an ad-free YouTube client made for the TV, with SponsorBlock, DeArrow,
-Return YouTube Dislike and a big settings menu) rebuilt as a native Rust app. There is no browser,
-no JavaScript engine and no Android runtime: the app draws its own UI with OpenGL ES and hands the
-video straight to the TV's hardware decoder.
+Return YouTube Dislike and a big settings menu) rebuilt as a native Rust app. There is no browser
+and no Android runtime: the app draws its own UI with OpenGL ES and hands the video straight to the
+TV's hardware decoder. (A small built-in JavaScript engine is used only to solve YouTube's stream
+challenges for signed-in playback.)
 
 The UI core is vendored from [plx-native](https://github.com/GLinnik21/plx-native) (a native
 webOS app framework); SmartTube is the feature reference throughout.
@@ -39,10 +40,11 @@ runs the same UI code as the TV build.
    https://danzig666.github.io/ytnative/api/apps.json
    ```
 
-3. **ytnative** shows up in the list. Install it; new releases show up as updates.
+3. **ytnative** shows up in the list. Install it.
 
-ytnative also looks for new releases itself and offers to install them (**Settings > Account &
-about > Check for updates**).
+ytnative looks for new releases itself and offers to install them (**Settings > Account & about >
+Check for updates**); each release's `.ipk` is also on the
+[releases page](https://github.com/danzig666/ytnative/releases).
 
 ### Developer Mode / manual
 
@@ -62,8 +64,8 @@ Root is not required.
   [2esq](https://github.com/2esq)). On webOS 4 video plays through the 4K engine only: no HDR yet, the
   picture stays full screen beside the comments, and speeds other than normal are not available.
   webOS 3 is not officially supported, but videos play on an LG HU80KS projector with webOS 3.7
-  (from version 0.2.79; thanks to [chrisbrummel](https://github.com/chrisbrummel)). Other webOS 3
-  devices are untested.
+  (from version 0.2.79; thanks to [chrisbrummel](https://github.com/chrisbrummel)), and a TV with
+  webOS 3.9 (firmware 06.10.75) is reported to work too. Other webOS 3 devices are untested.
 - **Some 2019 LG LCD TVs need a one-time fix before videos play.** On TVs with a Realtek chip of
   the k5lp or k3lp family, such as the **UM7100**, **UM7400** and **UM7600** (not the OLED models),
   the sandbox webOS runs apps in can lack a device the video player needs (`/dev/rtkmem`), and a
@@ -89,8 +91,8 @@ Everything SmartTube users expect, rebuilt for webOS:
 **Browsing**
 - Home, Subscriptions, Shorts, Channels, History, Library/playlists, My videos, Notifications,
   Music, Gaming, News, Podcasts, Live, Movies, Sports, Kids (YouTube Kids), pinned
-  playlists/channels, channel groups and search (on-screen keyboard, suggestions, filters, search
-  history). Each sidebar section can be shown, hidden, moved and renamed (hold OK on it), and a
+  playlists/channels, channel groups and search (suggestions, filters, search history; typed on
+  the TV's own keyboard or on ytnative's, Settings > Interface > Search keyboard). Each sidebar section can be shown, hidden, moved and renamed (hold OK on it), and a
   channel group renamed or deleted the same way.
 - Mark as watched (a video, or a channel's loaded videos), Share as a QR code, original
   (untranslated) titles.
@@ -126,7 +128,8 @@ Everything SmartTube users expect, rebuilt for webOS:
   video.
 - Subtitles with size, colour, font, bold, outline / shadow / box styles and auto-translate.
 - Comments in a side panel (the video shrinks beside it) with replies, and **live chat** beside
-  live streams, each message with the time it was sent.
+  live streams, each message with the time it was sent. The Comments button shows the comment
+  count, and is greyed out when a video has none.
 - **Play next queue**: "Play next" in a video's menu lines videos up to play one after another.
   While some are queued, **Play next** in the sidebar lists them (Play all, Clear; hold OK to
   move or remove one), and the player shows them in a row of their own above the playlist and
@@ -168,7 +171,9 @@ Everything SmartTube users expect, rebuilt for webOS:
 ## How it works
 
 - **YouTube API:** a pure-Rust InnerTube client (`crates/yt-core`). It signs in with the TV device
-  flow, uses the TV client for your personal feeds and a JS-less client profile for stream URLs.
+  flow and uses the TV client for your personal feeds. Stream URLs come from a JS-less client
+  profile; the signed-in TV client's (what private videos need) are solved with yt-dlp's ejs on
+  QuickJS (`crates/yt-core/src/jsc.rs`).
   The client profiles live in [`config/clients.json`](config/clients.json), which the app refreshes at runtime,
   so a YouTube change can usually be fixed without a new release.
 - **UI:** plx-native's GLES2 renderer, focus engine and widgets, driven by SDL2 on the TV.
@@ -197,9 +202,11 @@ powershell -ExecutionPolicy Bypass -File tools/fetch-sim-deps.ps1   # once
 cargo xtask sim
 ```
 
-Every push is built by the [`ci`](.github/workflows/ci.yml) workflow. Tagging `vX.Y.Z` runs the
-[`release`](.github/workflows/release.yml) workflow, which publishes the GitHub release and the
-Homebrew Channel repository. See [docs/release.md](docs/release.md).
+Every push is built by the [`ci`](.github/workflows/ci.yml) workflow. Once a day the
+[`daily-release`](.github/workflows/daily-release.yml) workflow makes a release when the code
+changed since the last one (the notes come from `docs/release-notes.md`): it bumps the version, tags
+`vX.Y.Z` and runs the [`release`](.github/workflows/release.yml) workflow, which publishes the
+GitHub release and the Homebrew Channel repository. See [docs/release.md](docs/release.md).
 
 ## Documentation
 

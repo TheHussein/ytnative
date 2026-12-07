@@ -81,10 +81,10 @@ pub struct PlayerScreen {
     /// YouTube style: where each control was drawn last frame (pointer hits), and the seek bar.
     yt_rects: Vec<(usize, Rect)>,
     yt_bar: Rect,
-    /// SmartTube style: the button last focused on each row (upper, lower), where Up / Down from
-    /// the bar go back to, and where the hidden controls open again: as in SmartTube, Up opens
-    /// them on the upper row and Down on the lower one (#42), on the button that was focused when
-    /// they hid (#48). Up on the upper row hides them, so Up shows them and Up again hides them.
+    /// SmartTube style: where Up / Down from the bar go (upper, lower), and where the hidden
+    /// controls open again: as in SmartTube, Up opens them on the upper row and Down on the lower
+    /// one (#42), in the column of the button last focused on either row (#48, #51). Up on the
+    /// upper row hides them, so Up shows them and Up again hides them.
     osd_mem: (usize, usize),
     /// The button whose menu or page is open over the player: focused again when it closes
     /// (`Uncover`), rather than the seek bar (#48).
@@ -508,12 +508,12 @@ impl PlayerScreen {
         self.osd_back = (self.osd_sel.is_none() && self.hud).then_some(i);
     }
 
-    /// Button `i` is the last one focused on its row (`osd_mem`).
+    /// Button `i` was the last one focused: Up and Down from the seek bar go to its column, on
+    /// either row, as SmartTube does (`osd_mem`, #51).
     fn remember(&mut self, i: usize) {
-        if i < OSD_ROW_B {
-            self.osd_mem.0 = i;
-        } else if i < OSD_N {
-            self.osd_mem.1 = i;
+        if i < OSD_N {
+            let col = i % OSD_ROW_B;
+            self.osd_mem = (col, OSD_ROW_B + col);
         }
     }
 
@@ -1119,8 +1119,8 @@ impl Machine<YtHost> for PlayerScreen {
                     (Key::Up, _) if !yt_style(cx) => {
                         // SmartTube style: Up on the seek bar goes to the upper row of buttons,
                         // and Up on hidden controls shows them there (SmartTube shows them and
-                        // moves up from the bar at once, #42), on the button last focused on it,
-                        // as SmartTube keeps it (#48).
+                        // moves up from the bar at once, #42), in the column of the button last
+                        // focused on either row, as SmartTube does (#48, #51).
                         self.osd_sel = Some(self.osd_mem.0);
                         self.show_hud(cx, fx);
                         Handled::Yes
@@ -1151,8 +1151,8 @@ impl Machine<YtHost> for PlayerScreen {
                     }
                     (Key::Down, _) if !yt_style(cx) => {
                         // SmartTube style, on the seek bar: down to the lower row of buttons; on
-                        // hidden controls: shown on the lower row (#42), on the button last
-                        // focused on it (#48).
+                        // hidden controls: shown on the lower row (#42), in the column of the
+                        // button last focused on either row (#48, #51).
                         self.osd_sel = Some(self.osd_mem.1);
                         self.show_hud(cx, fx);
                         Handled::Yes
@@ -1557,7 +1557,9 @@ impl Screen<YtHost> for PlayerScreen {
             for (i, k) in kinds.iter().enumerate() {
                 let b = osd_button(i);
                 let hot = self.pointer.is_some_and(|(x, y)| b.contains(x, y)) || self.osd_sel == Some(i);
-                let off = (i == OSD_CHAPTERS && !chapters) || (i == OSD_SEARCH && s.child_mode) || (i == OSD_COMMENTS && s.child_mode);
+                let off = (i == OSD_CHAPTERS && !chapters)
+                    || (i == OSD_SEARCH && s.child_mode)
+                    || (i == OSD_COMMENTS && (s.child_mode || no_comments(cx)));
                 let on = match i {
                     OSD_CC => s.subtitles,
                     OSD_LIKE => liked,
@@ -1817,6 +1819,7 @@ impl PlayerScreen {
         let mut label: Option<(usize, Rect)> = None;
 
         // A round button on its own: grey at rest, white with a dark icon when focused.
+        let comments_off = no_comments(cx);
         let mut round = |me: &mut Self, i: usize, r: Rect, kind: Kind, filled: bool, standalone: bool| {
             let h = hot(i, r, sel, ptr);
             if h {
@@ -1826,7 +1829,12 @@ impl PlayerScreen {
                 ui::fill(p, r, r.h / 2.0, YT_REST);
             }
             let sz = (r.h * 0.48).round();
-            let ink = if h { YT_FOCUS_INK } else { ui::WHITE };
+            let ink = match (h, i == OSD_COMMENTS && comments_off) {
+                (true, _) => YT_FOCUS_INK,
+                // No comments: greyed out, as the SmartTube-style row does (#50).
+                (false, true) => [1.0, 1.0, 1.0, 0.3],
+                (false, false) => ui::WHITE,
+            };
             ui::icon::draw(p, kind, Rect::new(r.x + (r.w - sz) / 2.0, r.y + (r.h - sz) / 2.0, sz, sz), ink, filled);
             me.yt_rects.push((i, r));
             h
@@ -2196,12 +2204,28 @@ fn osd_label(i: usize, cx: &Cx<'_, YtHost>) -> String {
     let count = match i {
         OSD_LIKE => ex.votes.as_ref().map(|v| ui::full_count(v.likes)).or_else(|| ex.watch.as_ref().and_then(|w| w.like_count_text.clone())),
         OSD_DISLIKE => ex.votes.as_ref().map(|v| ui::full_count(v.dislikes)),
+        OSD_COMMENTS if super::live_chat::available(cx).is_none() => comment_count(cx).map(str::to_string),
         _ => None,
     };
     match count {
         Some(c) => format!("{name}  {c}"),
         None => name,
     }
+}
+
+/// The video's comment count as YouTube writes it ("35", "1.2K"); none while the watch page
+/// loads, where comments are off, or where there are none (#50).
+fn comment_count<'a>(cx: &'a Cx<'_, YtHost>) -> Option<&'a str> {
+    let w = cx.views.player.extras.watch.as_ref()?;
+    w.comments_continuation.as_ref()?;
+    w.comments_count_text.as_deref().map(str::trim).filter(|c| !c.is_empty() && *c != "0")
+}
+
+/// The Comments button is greyed out, as Chapters is without chapters (#50): the video's watch page
+/// came and it has no comments (they are off: no comments token; or there are none: no count).
+/// Not for a live video with its chat. It still opens the panel, which says so.
+fn no_comments(cx: &Cx<'_, YtHost>) -> bool {
+    cx.views.player.extras.watch.is_some() && super::live_chat::available(cx).is_none() && comment_count(cx).is_none()
 }
 
 fn osd_name(i: usize) -> &'static str {

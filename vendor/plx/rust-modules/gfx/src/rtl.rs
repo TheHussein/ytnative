@@ -85,8 +85,31 @@ pub(crate) fn available() -> bool {
         let ok = native_text::load(Some(&asset_dir())).ok()
             && unsafe { plx_ass_abi_version() } == NATIVE_ABI;
         plx_base::eventlog::log(&format!("rtl: shaping library {}", if ok { "loaded" } else { "unavailable" }));
+        if !ok {
+            log_load_error();
+        }
         ok
     })
+}
+
+/// Why the bundled shaping library did not open (a missing TV library or symbol), for the problem
+/// report: without it right-to-left text is boxes (#52). Asked once, on the failure path only.
+fn log_load_error() {
+    #[cfg(all(unix, not(any(test, feature = "test-support"))))]
+    unsafe {
+        let Ok(path) = std::ffi::CString::new(asset_dir().join("libass-plx.so.0").to_string_lossy().as_bytes()) else {
+            return;
+        };
+        let h = libc::dlopen(path.as_ptr(), libc::RTLD_NOW);
+        if h.is_null() {
+            let e = libc::dlerror();
+            if !e.is_null() {
+                plx_base::eventlog::log(&format!("rtl: {}", std::ffi::CStr::from_ptr(e).to_string_lossy()));
+            }
+        } else {
+            libc::dlclose(h);
+        }
+    }
 }
 
 /// Can `cp` make any part of a line right-to-left? The cheap gate in front of [`bidi`]: true for

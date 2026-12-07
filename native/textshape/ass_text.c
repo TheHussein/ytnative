@@ -33,8 +33,17 @@
 #include <harfbuzz/hb.h>
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* FriBidi < 1.0 (older webOS firmware) has neither bracket types nor the _ex levels call. Weak,
+ * so this library still loads there (dlopen RTLD_NOW refuses an undefined strong reference): then
+ * every character is "not a bracket" and the levels come from the older call, which only loses
+ * rule N0's bracket pairing. FriBidi 1.0 keeps that older call too, so it is weak as well. */
+#pragma weak fribidi_get_bracket_types
+#pragma weak fribidi_get_par_embedding_levels_ex
+#pragma weak fribidi_get_par_embedding_levels
 
 #define TEXT_MIN_PX 1
 #define TEXT_MAX_PX 512
@@ -69,6 +78,33 @@ static struct {
 static long floor64(FT_Pos v) { return v >= 0 ? (long)(v / 64) : -(long)((-v + 63) / 64); }
 static long ceil64(FT_Pos v) { return -floor64(-v); }
 
+/* The whole font file as a HarfBuzz blob, or NULL. Read here rather than with
+ * hb_blob_create_from_file_or_fail, which came in HarfBuzz 2.8.2: the TV's own HarfBuzz is older
+ * on earlier firmware, and one missing symbol kept this whole library from loading there, so
+ * Arabic and Hebrew drew as boxes (#52). hb_blob_create is in every HarfBuzz. */
+static hb_blob_t *blob_from_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    char *data = NULL;
+    long len = -1;
+    if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 && len < INT_MAX && fseek(f, 0, SEEK_SET) == 0
+        && (data = malloc((size_t)len)) && fread(data, 1, (size_t)len, f) != (size_t)len) {
+        free(data);
+        data = NULL;
+    }
+    fclose(f);
+    if (!data)
+        return NULL;
+    hb_blob_t *blob = hb_blob_create(data, (unsigned int)len, HB_MEMORY_MODE_WRITABLE, data, free);
+    if (hb_blob_get_length(blob) == 0) {
+        hb_blob_destroy(blob); /* frees data through the destroy callback */
+        return NULL;
+    }
+    return blob;
+}
+
 /* One HarfBuzz face per font file, shared by every size of it and kept for the process. */
 static hb_face_t *shared_face(const char *path)
 {
@@ -78,7 +114,7 @@ static hb_face_t *shared_face(const char *path)
     for (int i = 0; i < TEXT_FACE_FILES; i++) {
         if (face_files[i].path)
             continue;
-        hb_blob_t *blob = hb_blob_create_from_file_or_fail(path);
+        hb_blob_t *blob = blob_from_file(path);
         if (!blob)
             return NULL;
         hb_face_t *face = hb_face_create(blob, 0);
@@ -285,9 +321,17 @@ int plx_ass_text_bidi(const uint32_t *chars, int n, uint8_t *levels, int32_t *vi
     int result = -1;
     if (types && brackets && resolved && map) {
         fribidi_get_bidi_types(chars, n, types);
-        fribidi_get_bracket_types(chars, n, types, brackets);
+        if (fribidi_get_bracket_types)
+            fribidi_get_bracket_types(chars, n, types, brackets);
+        else
+            memset(brackets, 0, (size_t)n * sizeof *brackets); /* FRIBIDI_NO_BRACKET */
         FriBidiParType direction = FRIBIDI_PAR_ON; /* rules P2/P3: the first strong character */
-        if (fribidi_get_par_embedding_levels_ex(types, brackets, n, &direction, resolved)) {
+        FriBidiLevel ok = 0;
+        if (fribidi_get_par_embedding_levels_ex)
+            ok = fribidi_get_par_embedding_levels_ex(types, brackets, n, &direction, resolved);
+        else if (fribidi_get_par_embedding_levels)
+            ok = fribidi_get_par_embedding_levels(types, n, &direction, resolved);
+        if (ok) {
             memcpy(mirrored, chars, (size_t)n * sizeof *mirrored);
             fribidi_shape_mirroring(resolved, n, mirrored);
             for (int i = 0; i < n; i++)

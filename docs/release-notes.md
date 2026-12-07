@@ -1,1 +1,2 @@
 - Changed: updated yt-dlp's YouTube challenge solver to ejs 0.9.0, which also handles YouTube's newer TV player
+- Fixed: Arabic and Hebrew titles showed as boxes on TVs with older webOS versions: the text shaper now works with their older text libraries (#52)

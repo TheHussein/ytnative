@@ -406,6 +406,7 @@ mod engine {
             unsafe { set(wid.as_ptr(), &mut src, &mut dst) };
             let window_id = wid.to_string_lossy().into_owned();
             self.window = Some(wid);
+            crate::textin::video_window(true);
             let my = self.gen.fetch_add(1, SeqCst) + 1;
             // Each start owns its own state: an older worker that fails late marks its own Play
             // done, never the one a newer preview reads.
@@ -444,6 +445,7 @@ mod engine {
                 if let Some(destroy) = sdl_sym::<DestroyFn>(c"SDL_webOSDestroyExportedWindow") {
                     unsafe { destroy(w.as_ptr()) };
                 }
+                crate::textin::video_window(false);
             }
             self.play = Arc::default();
         }

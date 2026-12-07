@@ -32,6 +32,7 @@ impl Window {
         if p.is_null() {
             return None;
         }
+        crate::textin::video_window(true);
         Some(Window { id: unsafe { CStr::from_ptr(p) }.to_owned() })
     }
 
@@ -53,5 +54,6 @@ impl Window {
         if let Some(destroy) = sym::<DestroyFn>("SDL_webOSDestroyExportedWindow") {
             unsafe { destroy(self.id.as_ptr()) };
         }
+        crate::textin::video_window(false);
     }
 }

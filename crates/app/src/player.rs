@@ -340,6 +340,7 @@ impl Player {
                 }
                 let window_id = wid.to_string_lossy().into_owned();
                 self.window = Some(wid);
+                crate::textin::video_window(true);
                 Some(window_id)
             }
             None => {
@@ -579,6 +580,7 @@ impl Player {
             if let Some(destroy) = sdl_sym::<DestroyFn>("SDL_webOSDestroyExportedWindow") {
                 unsafe { destroy(w.as_ptr()) };
             }
+            crate::textin::video_window(false);
         }
         self.acb = false;
         self.status.lock().unwrap().phase = Phase::Idle;

@@ -407,8 +407,8 @@ fn main() {
                 Some(true) if !wl::has_text_model() => textin::note_unavailable(),
                 // Not when the "Search keyboard" setting says ytnative's (turned so by itself where
                 // the call crashed the app before, a G6 that offers the interface, #49: a mark on
-                // disk brackets the call).
-                Some(true) if !textin::wanted() => {}
+                // disk brackets the call), or over a video where it crashed only there (webOS 6.5).
+                Some(true) if !textin::may_open() => {}
                 Some(true) => {
                     textin::mark_opening(true);
                     sdl::SDL_StartTextInput();

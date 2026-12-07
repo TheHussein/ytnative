@@ -4,7 +4,7 @@
 //! SDL text input and turns what the keyboard types into `InputKind::Text` for the screen in
 //! front: committed text, Backspace, and `"\n"` for its Enter key.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 const NONE: u8 = 0;
 const SHOW: u8 = 1;
@@ -20,11 +20,30 @@ static MISSING: AtomicBool = AtomicBool::new(false);
 static NO_INTERFACE: AtomicBool = AtomicBool::new(false);
 /// The "Search keyboard" setting: the TV's (true) or ytnative's.
 static WANTED: AtomicBool = AtomicBool::new(true);
+/// SDL exported windows (the video plane of the player or a preview) open now.
+static VIDEO_WINDOWS: AtomicI32 = AtomicI32::new(0);
+/// The TV's keyboard crashed the app while a video window was open (the crash mark): it is not
+/// opened over a video, and stays the choice everywhere else (#49, webOS 6.5).
+static CRASHED_OVER_VIDEO: AtomicBool = AtomicBool::new(false);
 
 /// Search uses the TV's keyboard alone (on the TV, unless it never came up). The simulator keeps
 /// ytnative's keys.
 pub fn exclusive() -> bool {
-    cfg!(not(windows)) && wanted() && !MISSING.load(Ordering::SeqCst)
+    cfg!(not(windows)) && may_open() && !MISSING.load(Ordering::SeqCst)
+}
+
+/// The TV's keyboard may be opened now: the setting, and not over a video where it crashed.
+pub fn may_open() -> bool {
+    wanted() && !(CRASHED_OVER_VIDEO.load(Ordering::SeqCst) && video_open())
+}
+
+/// An SDL exported window was created (`true`) or destroyed.
+pub fn video_window(open: bool) {
+    VIDEO_WINDOWS.fetch_add(if open { 1 } else { -1 }, Ordering::SeqCst);
+}
+
+fn video_open() -> bool {
+    VIDEO_WINDOWS.load(Ordering::SeqCst) > 0
 }
 
 /// The "Search keyboard" setting (host: at start and when it changes).
@@ -67,6 +86,9 @@ pub fn note_unavailable() {
 // ended by that call, and records "crashed". While the mark says so, the "Search keyboard"
 // setting is turned to ytnative's keys at every start (a settings file that could not be saved
 // does not bring the crash back); choosing the TV's keyboard again in Settings clears it.
+// A webOS 6.5 TV crashed there only with a video window open (Search from the player), and its
+// keyboard works elsewhere: "open-video" before the call, "crashed-video" after such a crash, and
+// then the TV's keyboard is kept everywhere but over a video. A plain crash outranks it.
 // The mark goes in the data folder, or in /tmp where that folder takes no new files (webOS 26,
 // #13): /tmp keeps it until the TV restarts.
 
@@ -91,11 +113,33 @@ pub fn check_crash_mark() -> bool {
         return false;
     }
     let states: Vec<String> = marks().iter().map(|p| std::fs::read_to_string(p).unwrap_or_default()).collect();
-    if states.iter().any(|s| s == "open") {
-        crate::log("textin: the TV keyboard ended the last run; Search uses ytnative's keys");
-        write_mark("crashed");
+    let (next, forced, over_video) = crash_verdict(&states);
+    if let Some(v) = next {
+        crate::log(if v == "crashed" {
+            "textin: the TV keyboard ended the last run; Search uses ytnative's keys"
+        } else {
+            "textin: the TV keyboard ended the last run over a video; Search uses ytnative's keys there"
+        });
+        write_mark(v);
     }
-    states.iter().any(|s| s == "open" || s == "crashed")
+    CRASHED_OVER_VIDEO.store(over_video, Ordering::SeqCst);
+    forced
+}
+
+/// What the marks found at start-up mean: the state to record (a run they show ended), whether the
+/// setting is forced to ytnative's keys, and whether the TV's keyboard stays closed over a video.
+fn crash_verdict(states: &[String]) -> (Option<&'static str>, bool, bool) {
+    let has = |v: &str| states.iter().any(|s| s == v);
+    let next = if has("open") {
+        Some("crashed")
+    } else if has("open-video") && !has("crashed") {
+        Some("crashed-video")
+    } else {
+        None
+    };
+    let forced = has("open") || has("crashed");
+    let over_video = !forced && (has("open-video") || has("crashed-video"));
+    (next, forced, over_video)
 }
 
 /// Settings: the TV's keyboard chosen again; the crash is forgotten.
@@ -103,6 +147,7 @@ pub fn clear_crash_mark() {
     for p in marks().iter().filter(|p| !cfg!(windows) && p.is_file()) {
         let _ = yt_core::fsutil::write_atomic(p, b"ok");
     }
+    CRASHED_OVER_VIDEO.store(false, Ordering::SeqCst);
     if !NO_INTERFACE.load(Ordering::SeqCst) {
         MISSING.store(false, Ordering::SeqCst);
     }
@@ -111,7 +156,17 @@ pub fn clear_crash_mark() {
 /// Main loop: around `SDL_StartTextInput` (`true` before, `false` once it returned).
 pub fn mark_opening(on: bool) {
     if !cfg!(windows) {
-        write_mark(if on { "open" } else { "ok" });
+        write_mark(opening_mark(on, video_open(), CRASHED_OVER_VIDEO.load(Ordering::SeqCst)));
+    }
+}
+
+/// The mark around the call: what is opening, and after it what is still known.
+fn opening_mark(on: bool, video: bool, crashed_over_video: bool) -> &'static str {
+    match (on, video) {
+        (true, true) => "open-video",
+        (true, false) => "open",
+        (false, _) if crashed_over_video => "crashed-video",
+        (false, _) => "ok",
     }
 }
 
@@ -142,4 +197,33 @@ pub fn take_request() -> Option<bool> {
 /// Main loop: text input started or stopped.
 pub fn set_active(on: bool) {
     ACTIVE.store(on, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(states: &[&str]) -> (Option<&'static str>, bool, bool) {
+        crash_verdict(&states.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_crash_over_a_video_keeps_the_tv_keyboard_elsewhere() {
+        assert_eq!(v(&["open-video", ""]), (Some("crashed-video"), false, true));
+        assert_eq!(v(&["crashed-video", ""]), (None, false, true));
+        // A later open elsewhere that returned keeps what is known.
+        assert_eq!(opening_mark(false, false, true), "crashed-video");
+        assert_eq!(opening_mark(true, true, false), "open-video");
+    }
+
+    #[test]
+    fn a_plain_crash_turns_the_setting_off() {
+        assert_eq!(v(&["open", ""]), (Some("crashed"), true, false));
+        assert_eq!(v(&["crashed", ""]), (None, true, false));
+        assert_eq!(v(&["crashed", "open-video"]), (None, true, false));
+        assert_eq!(v(&["ok", ""]), (None, false, false));
+        assert_eq!(v(&["", ""]), (None, false, false));
+        assert_eq!(opening_mark(false, false, false), "ok");
+        assert_eq!(opening_mark(true, false, false), "open");
+    }
 }

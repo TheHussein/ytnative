@@ -104,6 +104,33 @@ pub fn has_text_model() -> bool {
     a
 }
 
+/// `SDL_StartTextInput`, with LG's SDL made to wait for the keyboard's Wayland globals.
+///
+/// `WebOSShowScreenKeyboard` `malloc`s its per-seat record on the first open of a run without
+/// clearing it, asks for a registry, calls `wl_display_dispatch` once and then uses the record's
+/// `text_model_factory` and `wl_seat` fields. When other events are already queued (a video just
+/// closed, the pointer moving) that one dispatch returns before the registry's globals arrive, the
+/// fields still hold old heap bytes, and the app crashes (SIGSEGV in libwayland, seen on the C3).
+/// SDL calls libwayland through exported pointers, so `WAYLAND_wl_display_dispatch` points at
+/// `wl_display_roundtrip` for this one call: the roundtrip returns only once everything sent before
+/// it, the globals included, has been dispatched. Where either symbol is missing, the plain call.
+pub fn start_text_input() {
+    type DispatchFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+    let slot = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"WAYLAND_wl_display_dispatch".as_ptr()) } as *mut Option<DispatchFn>;
+    let roundtrip = wl_sym::<DispatchFn>(c"wl_display_roundtrip");
+    match (slot.is_null(), roundtrip) {
+        (false, Some(rt)) => unsafe {
+            let old = slot.read();
+            slot.write(Some(rt));
+            sdl::SDL_StartTextInput();
+            slot.write(old);
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| log("wl: the TV keyboard opens after a roundtrip (LG's SDL keyboard race)"));
+        },
+        _ => unsafe { sdl::SDL_StartTextInput() },
+    }
+}
+
 fn wl_sym<T>(name: &std::ffi::CStr) -> Option<T> {
     let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
     (!p.is_null()).then(|| unsafe { std::mem::transmute_copy(&p) })

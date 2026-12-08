@@ -411,7 +411,7 @@ fn main() {
                 Some(true) if !textin::may_open() => {}
                 Some(true) => {
                     textin::mark_opening(true);
-                    sdl::SDL_StartTextInput();
+                    wl::start_text_input();
                     textin::mark_opening(false);
                     textin::set_active(true);
                     kb_since = now;

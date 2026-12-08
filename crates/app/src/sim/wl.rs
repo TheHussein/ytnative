@@ -19,6 +19,11 @@ pub fn has_text_model() -> bool {
     true
 }
 
+/// The simulator's SDL has no LG keyboard race: the plain call.
+pub fn start_text_input() {
+    unsafe { crate::sdl::SDL_StartTextInput() }
+}
+
 fn nothing() {}
 
 fn go_home() {

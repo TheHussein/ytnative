@@ -120,7 +120,7 @@ impl Player {
     }
 
     pub fn set_rate(&mut self, rate: f32) {
-        self.status.lock().unwrap().rate = rate;
+        self.status.lock().unwrap().rate = rate.clamp(0.25, crate::settings::MAX_SPEED);
     }
 
     pub fn seek_by(&mut self, delta_ms: i64) {

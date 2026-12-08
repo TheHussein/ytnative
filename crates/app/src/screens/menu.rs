@@ -1597,7 +1597,8 @@ mod tests {
         assert_eq!(step_speed(1.0, 1), 1.05);
         assert_eq!(step_speed(1.0, -1), 0.95);
         assert_eq!(step_speed(0.0, 1), 1.05, "an unknown rate counts as normal");
-        assert_eq!(step_speed(4.0, 1), 4.0);
+        assert_eq!(step_speed(2.0, 1), 2.0);
+        assert_eq!(step_speed(3.0, 0), 2.0, "a speed above the fastest is the fastest");
         assert_eq!(step_speed(0.25, -1), 0.25);
         assert_eq!(step_speed(1.33, 0), 1.3, "a rate between two steps snaps to the nearest");
         let one = crate::settings::speed_index(1.0) as i32;

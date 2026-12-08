@@ -186,11 +186,13 @@ impl ControlsTime {
     }
 }
 
-/// Playback speeds offered (SmartTube's list).
-pub const SPEEDS: &[f32] = &[
-    0.25, 0.5, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.4, 1.5, 1.6, 1.7, 1.75, 1.8, 1.9, 2.0, 2.25, 2.5, 2.75, 3.0,
-    3.25, 3.5, 3.75, 4.0,
-];
+/// Playback speeds offered: SmartTube's list up to [`MAX_SPEED`].
+pub const SPEEDS: &[f32] = &[0.25, 0.5, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.4, 1.5, 1.6, 1.7, 1.75, 1.8, 1.9, 2.0];
+
+/// The fastest speed the TV plays (#53). Above 2x the C3's players answer setPlayRate with success
+/// and then show a frame every few seconds with no sound (a 60 fps video), or fail within seconds
+/// with "server error:40416" (a 30 fps one); LG's own YouTube app stops at 2x as well.
+pub const MAX_SPEED: f32 = 2.0;
 
 /// Thumbnail frame choices ("default" = YouTube's / the uploader's picture).
 pub const THUMBNAIL_FRAMES: &[&str] = &["default", "start", "middle", "end"];
@@ -759,6 +761,12 @@ impl Settings {
     /// Carries older single options over to the ones that replaced them.
     fn migrate(&mut self, v: &serde_json::Value) {
         let has = |k: &str| v.get(k).is_some();
+        // Speeds above the TV's fastest were offered before 0.2.87.
+        self.speed = self.speed.min(MAX_SPEED);
+        self.toggle_speed = self.toggle_speed.min(MAX_SPEED);
+        for r in self.speed_by_channel.values_mut() {
+            *r = r.min(MAX_SPEED);
+        }
         // The idle blank was set in minutes before 30 seconds could be chosen.
         if !has("idle_blank_secs") {
             if let Some(m) = v.get("idle_blank_mins").and_then(|m| m.as_u64()) {
@@ -850,6 +858,8 @@ mod tests {
         assert!(s.hide_watched_home && s.hide_watched_subscriptions && !s.hide_upcoming_home);
         assert_eq!(s.playback_mode, PlaybackMode::RepeatOne);
         assert_eq!(s.remember_speed, RememberSpeed::PerChannel);
+        let fast = Settings::from_json(Some(serde_json::json!({"speed": 3.0, "toggle_speed": 2.5, "speed_by_channel": {"Chan": 4.0}})));
+        assert_eq!((fast.speed, fast.toggle_speed, fast.speed_by_channel["Chan"]), (2.0, 2.0, 2.0), "speeds above 2x were offered before");
         assert_eq!(s.controls_time, ControlsTime::Off);
         let s = Settings::from_json(Some(serde_json::json!({"playback_mode": "Shuffle", "repeat": "One"})));
         assert_eq!(s.playback_mode, PlaybackMode::Shuffle);

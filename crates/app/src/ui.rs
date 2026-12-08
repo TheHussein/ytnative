@@ -1341,7 +1341,7 @@ mod bundled_script_font_tests {
         ];
         let pkg = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/pkg"));
         for (i, (script, ka, i_sign, virama)) in scripts.into_iter().enumerate() {
-            let name = plx_gfx::text::BUNDLED_SCRIPT_FONTS[i];
+            let name = plx_gfx::text::BUNDLED_SCRIPT_FONTS[i].unwrap();
             assert_eq!(name, format!("appfont-{script}.ttf"));
             let c = plx_base::fontcov::of_file(&pkg.join(name)).unwrap();
             for cp in [ka, i_sign, virama] {
@@ -1349,5 +1349,19 @@ mod bundled_script_font_tests {
             }
             assert!(!(0x0590..0x0700).any(|cp| c.contains(cp)), "{script} carries Hebrew or Arabic");
         }
+    }
+
+    /// Older firmware has no Armenian face and Inter has no Armenian letters, so the bundled Noto
+    /// Sans Armenian stands in (PR #54): capitals, small letters and the ligature և.
+    #[test]
+    fn bundled_armenian_face_covers_armenian() {
+        let name = plx_gfx::text::BUNDLED_SCRIPT_FONTS.last().copied().flatten().unwrap();
+        assert_eq!(name, "appfont-armenian.ttf");
+        let pkg = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/pkg"));
+        let c = plx_base::fontcov::of_file(&pkg.join(name)).unwrap();
+        for cp in [0x0531, 0x0561, 0x0552, 0x0587] {
+            assert!(c.contains(cp), "armenian: U+{cp:04X}");
+        }
+        assert!(!(0x0590..0x0700).any(|cp| c.contains(cp)), "armenian carries Hebrew or Arabic");
     }
 }

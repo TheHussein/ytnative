@@ -1065,18 +1065,27 @@ const SCRIPT_FONTS: [&str; LINKS - 6] = [
 ];
 
 /// ytnative: the bundled Noto Sans faces (unmodified, unhinted static Regular cuts from
-/// `notofonts/notofonts.github.io`) for the first script links, in the same order as
-/// [`SCRIPT_FONTS`]: used only where the television has no face of its own.
-pub const BUNDLED_SCRIPT_FONTS: [&str; 9] = [
-    "appfont-devanagari.ttf",
-    "appfont-bengali.ttf",
-    "appfont-gujarati.ttf",
-    "appfont-gurmukhi.ttf",
-    "appfont-kannada.ttf",
-    "appfont-malayalam.ttf",
-    "appfont-oriya.ttf",
-    "appfont-tamil.ttf",
-    "appfont-telugu.ttf",
+/// `notofonts/notofonts.github.io`), in the same order as [`SCRIPT_FONTS`]: used only where the
+/// television has no face of its own. `None` where nothing is bundled.
+pub const BUNDLED_SCRIPT_FONTS: [Option<&str>; LINKS - 6] = [
+    Some("appfont-devanagari.ttf"),
+    Some("appfont-bengali.ttf"),
+    Some("appfont-gujarati.ttf"),
+    Some("appfont-gurmukhi.ttf"),
+    Some("appfont-kannada.ttf"),
+    Some("appfont-malayalam.ttf"),
+    Some("appfont-oriya.ttf"),
+    Some("appfont-tamil.ttf"),
+    Some("appfont-telugu.ttf"),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    // ytnative: older firmware has no Armenian face, and Inter has no Armenian (PR #54).
+    Some("appfont-armenian.ttf"),
 ];
 
 impl Link {
@@ -1153,9 +1162,9 @@ fn link_file(link: Link) -> std::path::PathBuf {
         Link::Sys => std::path::PathBuf::from(DROIDSANS_FALLBACK),
         l => {
             let tv = std::path::PathBuf::from(SCRIPT_FONTS[l as usize - 6]);
-            match BUNDLED_SCRIPT_FONTS.get(l as usize - 6) {
-                // ytnative: not every firmware ships the Indic faces (issue #27), so the bundled
-                // Noto cut stands in when the television's own file is missing.
+            match BUNDLED_SCRIPT_FONTS[l as usize - 6] {
+                // ytnative: not every firmware ships the Indic or Armenian faces (issue #27, PR
+                // #54), so the bundled Noto cut stands in when the television's own file is missing.
                 Some(own) if !tv.exists() => plx_base::paths::in_app_dir(own),
                 _ => tv,
             }

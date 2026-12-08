@@ -1,3 +1,4 @@
 - Changed: updated yt-dlp's YouTube challenge solver to ejs 0.9.0, which also handles YouTube's newer TV player
 - Fixed: Arabic and Hebrew titles showed as boxes on TVs with older webOS versions: the text shaper now works with their older text libraries (#52)
 - Changed: the fastest playback speed is 2x: faster speeds showed a frame every few seconds with no sound, or stopped the video, because the TV's video player can't play them; a speed above 2x you chose before plays at 2x (#53)
+- Fixed: Armenian titles showed as boxes on TVs without an Armenian font of their own: the app now brings Noto Sans Armenian (thanks @rafhakobiann-web, #54)

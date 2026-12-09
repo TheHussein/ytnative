@@ -3,3 +3,5 @@
 - New: the proxy for the app's traffic is set in Settings > Remote control, with a keyboard for addresses (before, only by editing settings.json)
 - Fixed: the on-screen keyboard didn't show why a name was refused ("Type a name first")
 - Problem reports now show where the system player stopped and what it reported, to find why videos freeze after a few seconds on some TVs
+- New: "Continue watching on Home" also lists the videos you left part way on your other devices (signed in, from your YouTube watch history), the most recent first
+- New: "Remove from Continue watching" in a video's menu in that row; for a video from your YouTube history it also removes it from your watch history

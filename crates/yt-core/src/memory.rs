@@ -19,6 +19,8 @@ pub const MAX_POSITIONS: usize = 500;
 pub const MAX_WATCH_DAYS: usize = 90;
 /// Cards kept for "Continue watching" (title, channel, thumbnail of a partly watched video).
 pub const MAX_VIDEOS: usize = 100;
+/// Videos taken out of "Continue watching" kept out.
+const MAX_CONTINUE_HIDDEN: usize = 300;
 /// Positions this close to the start are not worth resuming.
 pub const MIN_RESUME_SECS: u64 = 10;
 /// Positions this close to the end count as finished (stored as 0: start over).
@@ -143,6 +145,9 @@ pub struct PlayerMemory {
     /// A card that no longer reads (the card format changed) is dropped alone, not the whole file.
     #[serde(default, deserialize_with = "lenient_cards")]
     pub videos: LruMap<crate::model::Item>,
+    /// Videos taken out of "Continue watching" (video id -> when), until played again.
+    #[serde(default)]
+    pub continue_hidden: LruMap<u64>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -170,6 +175,7 @@ impl PlayerMemory {
         m.positions.trim(MAX_POSITIONS);
         m.watch_time.trim(MAX_WATCH_DAYS);
         m.videos.trim(MAX_VIDEOS);
+        m.continue_hidden.trim(MAX_CONTINUE_HIDDEN);
         m.path = Some(path.to_path_buf());
         m
     }
@@ -236,6 +242,17 @@ impl PlayerMemory {
         let secs = if secs < MIN_RESUME_SECS || finished { 0 } else { secs };
         let at = crate::fsutil::now_secs();
         self.positions.insert(video_id, Position { secs, duration, at, done: finished }, MAX_POSITIONS);
+        // Played again: back in "Continue watching" when left part way.
+        self.continue_hidden.remove(video_id);
+    }
+
+    /// Takes the video out of "Continue watching" (its position stays for resuming).
+    pub fn hide_from_continue(&mut self, video_id: &str) {
+        self.continue_hidden.insert(video_id, crate::fsutil::now_secs(), MAX_CONTINUE_HIDDEN);
+    }
+
+    pub fn continue_hidden(&self, video_id: &str) -> bool {
+        self.continue_hidden.peek(video_id).is_some()
     }
 
     pub fn forget_position(&mut self, video_id: &str) {
@@ -260,7 +277,7 @@ impl PlayerMemory {
             .filter_map(|id| {
                 let p = self.positions.peek(id)?;
                 let it = self.videos.peek(id)?;
-                p.unfinished().then(|| crate::model::Item { progress: p.percent(), ..it.clone() })
+                (p.unfinished() && !self.continue_hidden(id)).then(|| crate::model::Item { progress: p.percent(), ..it.clone() })
             })
             .take(limit)
             .collect()
@@ -383,6 +400,12 @@ mod tests {
         assert_eq!(ids, ["c", "a"], "most recent first, unfinished with a card only");
         assert_eq!(cw[0].progress, Some(50));
         assert_eq!(m.continue_watching(1).len(), 1);
+        // Taken out of the row (its position kept) until played again.
+        m.hide_from_continue("c");
+        assert_eq!(m.continue_watching(10).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(m.position("c"), Some(500));
+        m.set_position("c", 600, 1000);
+        assert_eq!(m.continue_watching(10)[0].id, "c");
         m.forget_position("c");
         assert!(m.videos.peek("c").is_none());
         assert_eq!(m.continue_watching(10).len(), 1);

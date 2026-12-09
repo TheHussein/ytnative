@@ -481,7 +481,7 @@ fn items(page: SettingsPage, s: &Settings) -> Vec<Item> {
                     s.left_opens_sidebar = !s.left_opens_sidebar
                 }),
                 Opt("24-hour clock", |s| on_off(s.time_24h), |s, _| s.time_24h = !s.time_24h),
-            Opt("Accent colour", |s| s.accent.clone(), |s, d| {
+            Opt(ACCENT, |s| s.accent.clone(), |s, d| {
                 const C: &[&str] = &["red", "blue", "green", "purple", "orange"];
                 let i = C.iter().position(|c| *c == s.accent).unwrap_or(0) as i32;
                 s.accent = C[((i + d).rem_euclid(C.len() as i32)) as usize].into();
@@ -1266,7 +1266,7 @@ impl SettingsScreen {
             let right = r.x + r.w - 28.0;
             // What the row shows at its right end, and the room that takes.
             let used = match item {
-                Item::Opt(_, get, change) => {
+                Item::Opt(label, get, change) => {
                     let v = get(s);
                     let on_off = *self.switches.borrow_mut().entry((self.shown(cx) as u8, i)).or_insert_with(|| is_switch(s, *get, *change));
                     if on_off {
@@ -1274,7 +1274,16 @@ impl SettingsScreen {
                         SWITCH_W
                     } else {
                         let c = chevron(p, right, r, ink);
-                        c + value(p, m, crate::i18n::tr(&v), right - c, ty, r.w, ink)
+                        let w = c + value(p, m, crate::i18n::tr(&v), right - c, ty, r.w, ink);
+                        // The accent colour: a sample of it before its name.
+                        match ui::accent_named(&v).filter(|_| *label == ACCENT) {
+                            Some(col) => {
+                                let d = TEXT as f32;
+                                ui::swatch(p, right - w - 16.0 - d, r.y + r.h / 2.0, d, col);
+                                w + 16.0 + d
+                            }
+                            None => w,
+                        }
                     }
                 }
                 Item::Page(..) | Item::Hit(..) => chevron(p, right, r, ink),
@@ -1329,6 +1338,9 @@ impl SettingsScreen {
         }
     }
 }
+
+/// The accent colour option (its row draws a sample of the colour).
+const ACCENT: &str = "Accent colour";
 
 /// An on / off switch with its top-left at x, y.
 fn switch(p: Painter, x: f32, y: f32, on: bool, focused: bool) {

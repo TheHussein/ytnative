@@ -499,15 +499,23 @@ pub fn bg_rgb() -> (f32, f32, f32) {
     }
 }
 
+/// The accent colours by the names settings keep (`red` is the default).
+const ACCENT_NAMES: [&str; 5] = ["red", "blue", "green", "purple", "orange"];
+
 pub fn set_accent(name: &str) {
-    let i = match name {
-        "blue" => 1,
-        "green" => 2,
-        "purple" => 3,
-        "orange" => 4,
-        _ => 0,
-    };
+    let i = ACCENT_NAMES.iter().position(|n| *n == name).unwrap_or(0) as u8;
     ACCENT_IDX.store(i, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The colour an accent name stands for (None: not an accent name).
+pub fn accent_named(name: &str) -> Option<[f32; 4]> {
+    ACCENT_NAMES.iter().position(|n| *n == name).map(|i| ACCENTS[i])
+}
+
+/// A colour sample: a filled dot with a faint ring, so a dark colour still shows on the panel.
+pub fn swatch(p: Painter, x: f32, cy: f32, d: f32, c: [f32; 4]) {
+    fill(p, Rect::new(x - 2.0, cy - d / 2.0 - 2.0, d + 4.0, d + 4.0), d / 2.0 + 2.0, [1.0, 1.0, 1.0, 0.5]);
+    fill(p, Rect::new(x, cy - d / 2.0, d, d), d / 2.0, c);
 }
 pub const PANEL: [f32; 4] = [0.06, 0.06, 0.08, 0.92];
 pub const ROW_FOCUS: [f32; 4] = [1.0, 1.0, 1.0, 0.16];
@@ -882,6 +890,8 @@ pub struct Row {
     pub active: bool,
     /// An icon before the label (the sidebar).
     pub icon: Option<icon::Kind>,
+    /// A colour sample before the label (the accent colour's values).
+    pub swatch: Option<[f32; 4]>,
     /// Label and value are drawn as given (server / user content, or already translated).
     pub raw: bool,
 }
@@ -900,6 +910,10 @@ impl Row {
     }
     pub fn icon(mut self, k: icon::Kind) -> Row {
         self.icon = Some(k);
+        self
+    }
+    pub fn swatch(mut self, c: Option<[f32; 4]>) -> Row {
+        self.swatch = c;
         self
     }
     /// Not looked up in the translations (see [`Row::raw`]).
@@ -1015,6 +1029,11 @@ impl VList {
                 icon::draw(p, k, Rect::new(lx, r.y + (r.h - s) / 2.0, s, s), col, false);
                 lx += s + 20.0;
             }
+            if let Some(c) = row.swatch {
+                let d = self.text_size as f32;
+                swatch(p, lx, r.y + r.h / 2.0, d, c);
+                lx += d + 20.0;
+            }
             let bold = focused || row.active;
             let tr = |s: &str| if row.raw { s.to_string() } else { crate::i18n::tr(s).to_string() };
             let right = r.x + r.w - 24.0;
@@ -1096,7 +1115,7 @@ impl ChoiceBox {
             .enumerate()
             .map(|(i, o)| {
                 let label = if self.raw { o.clone() } else { crate::i18n::tr(o).to_string() };
-                Row::new(label).value(if i == self.current { "\u{2713}" } else { "" }).active(i == self.current).raw()
+                Row::new(label).value(if i == self.current { "\u{2713}" } else { "" }).active(i == self.current).swatch(if self.raw { None } else { accent_named(o) }).raw()
             })
             .collect();
         self.list.draw(p, f.measure, &rows, self.list.focused(f.cx, rows.len()));

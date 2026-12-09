@@ -1,8 +1,0 @@
-- Fixed: opening Search with the TV's keyboard could close the app now and then, most often right after a video: the TV's keyboard code could go ahead before the TV had told it where the keyboard is
-- Fixed: on networks that block the addresses of YouTube's image servers, thumbnails and avatars never loaded; they now come through another Google server, and a blocked address gives up after a few seconds instead of twenty
-- New: the proxy for the app's traffic is set in Settings > Remote control, with a keyboard for addresses (before, only by editing settings.json)
-- Fixed: the on-screen keyboard didn't show why a name was refused ("Type a name first")
-- Problem reports now show where the system player stopped and what it reported, to find why videos freeze after a few seconds on some TVs
-- New: "Continue watching on Home" also lists the videos you left part way on your other devices (signed in, from your YouTube watch history), the most recent first
-- New: "Remove from Continue watching" in a video's menu in that row; for a video from your YouTube history it also removes it from your watch history
-- Fixed: on TVs where the text shaper could not open the Armenian, Indic or other script faces, those letters drew as boxes; they now draw unshaped, and the problem report tells which face failed

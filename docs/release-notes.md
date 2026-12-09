@@ -1,1 +1,1 @@
-- Fixed: typing with the Magic Remote on the TV's keyboard, the pointer disappeared after each letter
+- Fixed: typing with the Magic Remote on the TV's keyboard, the pointer disappeared after each letter (#49, thanks @tydamn)

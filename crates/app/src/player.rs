@@ -574,7 +574,8 @@ impl Player {
         if let (Some(luna), Some(mid)) = (self.luna, mid) {
             // Synchronous on purpose: the window must outlive the pipeline that renders into it.
             let r = luna.call("luna://com.webos.media/unload", &format!(r#"{{"mediaId":{}}}"#, json_str(&mid)));
-            crate::log(&format!("player: unload -> {r}"));
+            let s = self.status.lock().unwrap();
+            crate::log(&format!("player: unload at {} of {} ms -> {r}", s.position_ms, s.duration_ms));
         }
         if let Some(w) = self.window.take() {
             if let Some(destroy) = sdl_sym::<DestroyFn>("SDL_webOSDestroyExportedWindow") {
@@ -796,10 +797,31 @@ fn run(
     Ok(true)
 }
 
+/// Logs each kind of media event the first time it arrives in this run, so a problem report
+/// shows what a TV's pipeline reports (webOS TV Lite sets froze after seconds with no error, #56).
+#[cfg(not(windows))]
+fn log_event_kind(v: &serde_json::Value) {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let Some(obj) = v.as_object() else { return };
+    let mut seen = SEEN.lock().unwrap();
+    for k in obj.keys().filter(|k| !matches!(k.as_str(), "returnValue" | "mediaId" | "subscribed")) {
+        if seen.len() < 40 && !seen.contains(k) {
+            seen.push(k.clone());
+            crate::log(&format!("player: event {k}"));
+        }
+    }
+}
+
 #[cfg(not(windows))]
 fn on_event(status: &Mutex<Status>, msg: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(msg) else { return };
+    log_event_kind(&v);
     let mut s = status.lock().unwrap();
+    for (key, what) in [("bufferingStart", "buffering"), ("bufferingEnd", "buffered")] {
+        if v.get(key).is_some() {
+            crate::log(&format!("player: {what} at {} ms", s.position_ms));
+        }
+    }
     if let Some(t) = v["currentTime"]["currentTime"].as_u64() {
         s.report_position(t);
     } else if v.get("playing").is_some() {

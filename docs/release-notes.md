@@ -2,3 +2,4 @@
 - Fixed: on networks that block the addresses of YouTube's image servers, thumbnails and avatars never loaded; they now come through another Google server, and a blocked address gives up after a few seconds instead of twenty
 - New: the proxy for the app's traffic is set in Settings > Remote control, with a keyboard for addresses (before, only by editing settings.json)
 - Fixed: the on-screen keyboard didn't show why a name was refused ("Type a name first")
+- Problem reports now show where the system player stopped and what it reported, to find why videos freeze after a few seconds on some TVs

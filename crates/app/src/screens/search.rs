@@ -126,6 +126,29 @@ fn keys_for(naming: bool, layout: Layout) -> Vec<K> {
     v
 }
 
+/// The keys for an address: Latin letters, digits, the marks a URL needs and the controls.
+fn address_keys() -> Vec<K> {
+    if crate::textin::exclusive() {
+        return vec![K::Field];
+    }
+    let mut v: Vec<K> = LETTERS.chars().chain("1234567890".chars()).chain(":/.-_@".chars()).map(K::Ch).collect();
+    v.extend([K::Back, K::Clear, K::Shift, K::Go]);
+    v
+}
+
+/// What is wrong with a typed proxy address, if anything (empty = no proxy, fine).
+pub fn proxy_problem(p: &str) -> Option<&'static str> {
+    if p.is_empty() {
+        return None;
+    }
+    let scheme_ok = ["http://", "https://", "socks5://", "socks5h://"].iter().any(|s| p.starts_with(s));
+    let host = p.split("://").nth(1).unwrap_or("").rsplit('@').next().unwrap_or("");
+    if !scheme_ok || host.is_empty() || reqwest::Proxy::all(p).is_err() || reqwest::Url::parse(p).is_err() {
+        return Some("Not a proxy address (http://, socks5:// or socks5h://host:port)");
+    }
+    None
+}
+
 /// A letter as a capital; "ß" stays as it is (it never starts a word, and "SS" is two letters).
 fn capital(c: char) -> String {
     if c == 'ß' { c.to_string() } else { c.to_uppercase().collect() }
@@ -205,9 +228,10 @@ impl SearchScreen {
             NamePurpose::NewLocal(_) => String::new(),
             NamePurpose::SettingsSearch(q) => q.clone(),
             NamePurpose::RenameSection(_, n) | NamePurpose::RenameGroup(_, n) => n.clone(),
+            NamePurpose::Proxy(p) => p.clone(),
         };
         // A new name starts with a capital letter (the settings are searched in any case).
-        s.upper = s.query.is_empty() && !matches!(purpose, NamePurpose::SettingsSearch(_));
+        s.upper = s.query.is_empty() && !matches!(purpose, NamePurpose::SettingsSearch(_) | NamePurpose::Proxy(_));
         s.state = State(s.query.clone());
         s.naming = Some(purpose);
         s
@@ -216,8 +240,12 @@ impl SearchScreen {
     fn names(&self) -> bool {
         self.naming.as_ref().is_some_and(|p| !matches!(p, NamePurpose::SettingsSearch(_)))
     }
+    /// The keyboard types an address (a proxy URL).
+    fn address(&self) -> bool {
+        matches!(self.naming, Some(NamePurpose::Proxy(_)))
+    }
     fn keys(&self) -> Vec<K> {
-        keys_for(self.names(), self.layout)
+        if self.address() { address_keys() } else { keys_for(self.names(), self.layout) }
     }
     fn key_rect(i: usize) -> Rect {
         if crate::textin::exclusive() {
@@ -263,10 +291,21 @@ impl SearchScreen {
             fx.push(Fx::App(YtFx::Toast("Type a name first".into())));
             return;
         }
+        if let NamePurpose::Proxy(_) = purpose {
+            let p = self.query.trim().to_string();
+            if let Some(why) = proxy_problem(&p) {
+                fx.push(Fx::App(YtFx::Toast(why.into())));
+                return;
+            }
+            fx.push(Fx::App(YtFx::EditSettings(Box::new(move |s| s.proxy_url = p))));
+            fx.push(Fx::App(YtFx::Toast("Saved: applies after a restart".into())));
+            fx.push(Fx::Nav(NavOp::Pop));
+            return;
+        }
         let op = match purpose {
             NamePurpose::NewLocal(videos) => LocalOp::Create { title, videos: videos.clone() },
             NamePurpose::RenameLocal(id, _) => LocalOp::Rename { list_id: id.clone(), title },
-            NamePurpose::SettingsSearch(_) => return,
+            NamePurpose::SettingsSearch(_) | NamePurpose::Proxy(_) => return,
             NamePurpose::RenameSection(key, _) => {
                 let key = key.clone();
                 fx.push(Fx::App(YtFx::EditSettings(Box::new(move |s| {
@@ -339,6 +378,8 @@ impl SearchScreen {
             }
             K::Go if self.naming.is_some() => {
                 self.save_name(fx);
+                // A refused name stays on this screen: its toast needs a frame.
+                fx.invalidate(plx_machine::present::Provenance::Input);
                 return;
             }
             K::Space => self.insert(" "),
@@ -544,6 +585,7 @@ impl Screen<YtHost> for SearchScreen {
             Some(NamePurpose::SettingsSearch(_)) => "Search settings",
             Some(NamePurpose::RenameSection(..)) => "New name of the section",
             Some(NamePurpose::RenameGroup(..)) => "New name of the group",
+            Some(NamePurpose::Proxy(_)) => "Proxy for the app (empty for none)",
         };
         ui::text(p, heading, 100.0, 60.0, 46, ui::WHITE, ui::ALIGN_LEFT, true);
         // Query field
@@ -560,6 +602,8 @@ impl Screen<YtHost> for SearchScreen {
         if self.query.is_empty() {
             let hint = crate::i18n::tr(if crate::textin::exclusive() {
                 "Press OK to type"
+            } else if self.address() {
+                "For example socks5h://192.168.0.10:1080"
             } else if self.names() {
                 "Type the name with the keyboard below\u{2026}"
             } else {
@@ -610,6 +654,8 @@ impl Screen<YtHost> for SearchScreen {
         if self.query.is_empty() && !self.recent.is_empty() {
             ui::text(p, "Recent searches", 1000.0, 250.0, 26, ui::FAINT, ui::ALIGN_LEFT, false);
         }
+        // A refused name or address says why here.
+        super::common::toast(p, cx);
     }
     fn render(&self) -> RenderStrategy {
         RenderStrategy::Page
@@ -619,6 +665,21 @@ impl Screen<YtHost> for SearchScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_addresses() {
+        for ok in ["", "socks5h://192.168.0.10:1080", "socks5://127.0.0.1:1080", "http://proxy.lan:8080", "http://user:pw@10.0.0.1:3128"] {
+            assert_eq!(proxy_problem(ok), None, "{ok}");
+        }
+        for bad in ["192.168.0.10:1080", "socks5h://", "ftp://10.0.0.1:21", "socks5h//10.0.0.1:1080"] {
+            assert!(proxy_problem(bad).is_some(), "{bad}");
+        }
+        // Every key a URL needs is on the address keyboard.
+        let keys = address_keys();
+        for c in "socks5h://user@192.168.0.10:1080/".chars() {
+            assert!(keys.contains(&K::Ch(c)), "{c}");
+        }
+    }
 
     #[test]
     fn accented_layout_keeps_the_grid() {

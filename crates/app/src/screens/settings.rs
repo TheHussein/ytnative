@@ -133,6 +133,9 @@ enum Item {
     Opt(&'static str, Get, Change),
     Action(&'static str, fn(&mut Effects<'_, YtHost>)),
     Info(&'static str, fn(&Cx<'_, YtHost>) -> String),
+    /// A typed value: shown like an option's; OK opens the keyboard on it, the purpose (made
+    /// from the settings, with the value as it is) saving what is typed.
+    Text(&'static str, Get, fn(&Settings) -> crate::host::NamePurpose),
     /// A blocked channel (by index in the settings): OK unblocks it.
     Blocked(usize),
     /// A settings search result ([`Hit`]): OK goes to the option.
@@ -145,7 +148,7 @@ enum Item {
 /// The label a row is found by (in a settings search, and again when going to it).
 fn label_of(it: &Item, s: &Settings) -> Option<&'static str> {
     match it {
-        Item::Opt(l, ..) | Item::Page(l, _) | Item::Action(l, _) | Item::Info(l, _) => Some(*l),
+        Item::Opt(l, ..) | Item::Page(l, _) | Item::Action(l, _) | Item::Info(l, _) | Item::Text(l, ..) => Some(*l),
         Item::CardItem(i) => s.card_menu.get(*i).and_then(|k| card_label(k)),
         Item::Blocked(_) | Item::Hit(..) => None,
     }
@@ -551,9 +554,8 @@ fn items(page: SettingsPage, s: &Settings) -> Vec<Item> {
                 let i = D.iter().position(|x| *x == s.doh).unwrap_or(0) as i32;
                 s.doh = D[((i + d).rem_euclid(D.len() as i32)) as usize].into();
             }),
-            Info("Proxy (proxy_url in settings.json)", |cx| {
-                let p = &cx.views.store.settings.proxy_url;
-                if p.is_empty() { crate::i18n::tr("none").into() } else { p.clone() }
+            Text("Proxy (after restart)", |s| if s.proxy_url.is_empty() { crate::i18n::tr("none").into() } else { s.proxy_url.clone() }, |s| {
+                crate::host::NamePurpose::Proxy(s.proxy_url.clone())
             }),
             Opt("Show in the phone's cast menu (after restart)", |s| on_off(s.dial_enabled), |s, _| s.dial_enabled = !s.dial_enabled),
             Info("TV code", |cx| match &cx.views.store.lounge_code {
@@ -788,6 +790,7 @@ impl SettingsScreen {
                 fx.invalidate(plx_machine::present::Provenance::Input);
             }
             Some(Item::Action(_, act)) if dir >= 0 => act(fx),
+            Some(Item::Text(_, _, purpose)) if dir >= 0 => fx.push(Fx::Nav(NavOp::Push(YtArg::NameEntry(purpose(&cx.views.store.settings))))),
             Some(Item::CardItem(c)) => {
                 if let Some(key) = cx.views.store.settings.card_menu.get(*c).cloned() {
                     fx.push(Fx::App(YtFx::EditSettings(Box::new(move |s| card_toggle(s, &key)))));
@@ -1279,6 +1282,11 @@ impl SettingsScreen {
                 Item::Info(_, get) => value(p, m, &get(cx), right, ty, r.w, if focused { ui::WHITE } else { [1.0, 1.0, 1.0, 0.8] }),
                 Item::Blocked(_) => value(p, m, crate::i18n::tr("Unblock"), right, ty, r.w, if focused { ui::WHITE } else { ui::FAINT }),
                 Item::Action(..) => 0.0,
+                // Typed content: shown as it is.
+                Item::Text(_, get, _) => {
+                    let c = chevron(p, right, r, ink);
+                    c + value(p, m, &get(s), right - c, ty, r.w, ink)
+                }
                 Item::CardItem(_) if moving => value(p, m, crate::i18n::tr("Up / Down to move, OK to place"), right, ty, r.w, ui::WHITE),
                 Item::CardItem(c) => {
                     let shown = s.card_menu.get(*c).is_some_and(|k| !s.card_menu_hidden.contains(k));
@@ -1292,7 +1300,7 @@ impl SettingsScreen {
                 // A channel's name: shown as it is.
                 Item::Blocked(b) => s.blocked_channels.get(*b).cloned().unwrap_or_default(),
                 Item::CardItem(c) => s.card_menu.get(*c).map(|k| card_name(k)).unwrap_or_default(),
-                Item::Opt(l, ..) | Item::Page(l, _) | Item::Action(l, _) | Item::Info(l, _) | Item::Hit(_, _, l) => crate::i18n::tr(l).to_string(),
+                Item::Opt(l, ..) | Item::Page(l, _) | Item::Action(l, _) | Item::Info(l, _) | Item::Text(l, ..) | Item::Hit(_, _, l) => crate::i18n::tr(l).to_string(),
             };
             let label_ink = match item {
                 _ if focused || moving => ui::WHITE,

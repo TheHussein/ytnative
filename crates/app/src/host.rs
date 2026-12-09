@@ -175,6 +175,8 @@ pub enum NamePurpose {
     RenameSection(String, String),
     /// A new name for a local channel group: (group id, current name).
     RenameGroup(String, String),
+    /// The proxy for the app's own traffic (the current one, to change it); empty = none.
+    Proxy(String),
 }
 
 /// Changes to the playlists on this TV (made at once on the main thread, saved in the

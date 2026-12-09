@@ -188,17 +188,7 @@ pub fn install() {
     {
         let payload = serde_json::json!({"ipkUrl": rel.ipk_url, "ipkHash": rel.sha256, "id": plx_base::paths::app_id(), "subscribe": true}).to_string();
         let sent = match crate::ls2::Luna::wide(plx_base::paths::app_id()) {
-            Ok(luna) => luna.subscribe("luna://org.webosbrew.hbchannel.service/install", &payload, |reply| {
-                if let Some(s) = read_install_reply(reply) {
-                    if let State::InstallFailed(e) = &s {
-                        crate::log(&format!("update: install failed: {e}"));
-                    }
-                    // A late reply never turns a failure back into progress.
-                    if !matches!(state(), State::InstallFailed(_) | State::Installed) {
-                        set(s);
-                    }
-                }
-            }),
+            Ok(luna) => send_install(luna, payload, true),
             Err(e) => {
                 crate::log(&format!("update: no bus: {e}"));
                 false
@@ -210,6 +200,49 @@ pub fn install() {
     }
     #[cfg(windows)]
     set(State::InstallFailed("only possible on the TV".into()));
+}
+
+/// The bus refused this client the call (rather than the service failing it).
+#[cfg_attr(windows, allow(dead_code))]
+fn refused(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("not permitted") || t.contains("denied")
+}
+
+/// Sends the install to Homebrew Channel. Some TVs (an LG BX on webOS 5) refuse the wide connection
+/// ("Not permitted to send to org.webosbrew.hbchannel.service"): then it goes once more over SDL's
+/// connection under the bare app id, whose "public" permission group covers Homebrew Channel.
+#[cfg(not(windows))]
+fn send_install(luna: &'static crate::ls2::Luna, payload: String, retry: bool) -> bool {
+    let again = payload.clone();
+    luna.subscribe("luna://org.webosbrew.hbchannel.service/install", &payload, move |reply| {
+        let Some(s) = read_install_reply(reply) else { return };
+        if let State::InstallFailed(e) = &s {
+            if retry && refused(e) && matches!(state(), State::Downloading(None)) {
+                crate::log(&format!("update: refused on the wide connection ({e}), trying the app's own"));
+                let again = again.clone();
+                // Not on the bus thread that delivers this reply: the other connection may wait on it.
+                std::thread::spawn(move || {
+                    let sent = match crate::ls2::Luna::sdl_app() {
+                        Ok(app) => send_install(app, again, false),
+                        Err(err) => {
+                            crate::log(&format!("update: no app connection: {err}"));
+                            false
+                        }
+                    };
+                    if !sent {
+                        set(State::InstallFailed(NEEDS_HBCHANNEL.into()));
+                    }
+                });
+                return;
+            }
+            crate::log(&format!("update: install failed: {e}"));
+        }
+        // A late reply never turns a failure back into progress.
+        if !matches!(state(), State::InstallFailed(_) | State::Installed) {
+            set(s);
+        }
+    })
 }
 
 #[cfg(test)]
@@ -247,5 +280,12 @@ mod tests {
         );
         assert_eq!(read_install_reply(r#"{"returnValue":false,"errorText":"Invalid file checksum"}"#), Some(State::InstallFailed("Invalid file checksum".into())));
         assert_eq!(read_install_reply(r#"{"returnValue":true}"#), None);
+    }
+
+    #[test]
+    fn refused_by_the_bus() {
+        assert!(refused("Not permitted to send to org.webosbrew.hbchannel.service"));
+        assert!(!refused("Invalid file checksum"));
+        assert!(!refused(NEEDS_HBCHANNEL));
     }
 }

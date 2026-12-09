@@ -1,1 +1,2 @@
 - Fixed: typing with the Magic Remote on the TV's keyboard, the pointer disappeared after each letter (#49, thanks @tydamn)
+- Fixed: installing an update failed on some TVs (an LG BX) with "Not permitted to send to org.webosbrew.hbchannel.service"

@@ -5,3 +5,4 @@
 - Problem reports now show where the system player stopped and what it reported, to find why videos freeze after a few seconds on some TVs
 - New: "Continue watching on Home" also lists the videos you left part way on your other devices (signed in, from your YouTube watch history), the most recent first
 - New: "Remove from Continue watching" in a video's menu in that row; for a video from your YouTube history it also removes it from your watch history
+- Fixed: on TVs where the text shaper could not open the Armenian, Indic or other script faces, those letters drew as boxes; they now draw unshaped, and the problem report tells which face failed

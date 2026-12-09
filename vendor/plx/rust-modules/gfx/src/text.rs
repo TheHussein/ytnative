@@ -1099,6 +1099,23 @@ impl Link {
             _ => false,
         }
     }
+
+    /// Unreadable without the shaper (unjoined letters, words backwards): such a run draws the
+    /// base face's boxes when its shaping face will not open. ytnative: a script link's run draws
+    /// its own face through SDL2_ttf then, unshaped but readable (#58: Armenian drew as boxes).
+    fn needs_shaper(self) -> bool {
+        matches!(self, Link::Arabic | Link::Hebrew)
+    }
+}
+
+/// Logs a link's failure once per run (bit per link and kind), so a problem report tells which
+/// face would not open or shape instead of only showing boxes.
+fn log_link_once(link: Link, what: &str) {
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let bit = 1u64 << ((link as u32) * 2 + u32::from(what.starts_with("shap")));
+    if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        log(&format!("font chain: {link:?} {what}: {}", link_file(link).display()));
+    }
 }
 
 /// The bundled fallback face, cut by `tools/cut-noto-cjk.py` and staged beside the binary.
@@ -1239,7 +1256,11 @@ unsafe fn shaped_face(link: Link, sz: c_int, bold: c_int) -> Option<std::mem::Ma
     };
     let mut p = slot.load(Ordering::Relaxed);
     if p.is_null() {
-        p = crate::rtl::Face::open(&shaped_file(link, bold != 0), sz as i32)?.into_raw();
+        let Some(face) = crate::rtl::Face::open(&shaped_file(link, bold != 0), sz as i32) else {
+            log_link_once(link, "shaping face would not open");
+            return None;
+        };
+        p = face.into_raw();
         slot.store(p, Ordering::Relaxed);
     }
     Some(crate::rtl::Face::borrow_raw(p))
@@ -1260,7 +1281,7 @@ unsafe fn shaped_face(link: Link, sz: c_int, bold: c_int) -> Option<std::mem::Ma
 unsafe fn link_font(link: Link, sz: c_int, bold: c_int) -> *mut TtfFont {
     // A right-to-left face drawn by SDL2_ttf would be exactly the unshaped text this chain
     // refuses to print; such a run that reaches here has lost its shaper and gets the base face.
-    if link == Link::Base || link.shaped() {
+    if link == Link::Base || link.needs_shaper() {
         return font_at(sz, bold);
     }
     let sz = sz.clamp(8, FONT_SLOTS as c_int - 1) as usize;
@@ -1280,6 +1301,8 @@ unsafe fn link_font(link: Link, sz: c_int, bold: c_int) -> *mut TtfFont {
         if !f.is_null() {
             // The same light-hinting contract the base face is opened under (see `font_at`).
             TTF_SetFontHinting(f, TTF_HINTING_LIGHT);
+        } else {
+            log_link_once(link, "would not open");
         }
         slot.store(f, Ordering::Relaxed);
     }
@@ -1721,6 +1744,7 @@ unsafe fn render_runs(
         if sp.link.shaped() {
             if let Some(face) = shaped_face(sp.link, sz, bold) {
                 let Some(run) = face.render(&s[sp.from..sp.to], sp.rtl) else {
+                    log_link_once(sp.link, "shaping failed");
                     free_all(&parts);
                     return None;
                 };

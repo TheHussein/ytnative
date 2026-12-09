@@ -428,6 +428,10 @@ fn main() {
             if textin::active() {
                 if sdl::SDL_IsScreenKeyboardShown(win) != 0 {
                     textin::note_shown();
+                    // The pointer moves over the TV's keyboard, not this window, so no motion
+                    // reaches the idle hide below: it would hide the pointer at each typed letter
+                    // (#49). Counted as moving while the keyboard is up.
+                    cursor_motion_at = now;
                 } else if now.wrapping_sub(kb_since) > 1500 {
                     sdl::SDL_StopTextInput();
                     textin::set_active(false);

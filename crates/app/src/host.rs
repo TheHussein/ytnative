@@ -1180,7 +1180,6 @@ impl AppRig {
         }
     }
 
-    /// One live chat request (it waits its turn on the worker; see `crate::live_chat`).
     /// Reads the account's YouTube history for "Continue watching" (what was watched on other
     /// devices too), when that row is on and someone is signed in.
     fn fetch_continue_history(&mut self, from: MachineId) {
@@ -1198,6 +1197,7 @@ impl AppRig {
         });
     }
 
+    /// One live chat request (it waits its turn on the worker; see `crate::live_chat`).
     fn spawn_live_chat(&mut self, from: MachineId, poll: crate::live_chat::Poll) {
         let gen = poll.gen;
         self.spawn(from, "live chat", move |s| Work::LiveChat { gen, page: crate::live_chat::run(s, poll) });

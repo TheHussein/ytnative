@@ -534,14 +534,14 @@ impl Store {
         at..at + n
     }
 
-    /// Takes the cards that carry menu action `m` out of every feed (the entry it removed),
-    /// keeping each row's range in step.
     /// The card is in Home's "Continue watching" row.
     pub fn in_continue_row(&self, elem: u32) -> bool {
         let Some(f) = self.feeds.get(&FeedKey::Section(Section::Home)).filter(|f| f.continue_row) else { return false };
         f.cards[f.shelves[0].range.clone()].iter().any(|c| c.elem == elem)
     }
 
+    /// Takes the cards that carry menu action `m` out of every feed (the entry it removed),
+    /// keeping each row's range in step.
     pub fn remove_cards_with_menu(&mut self, m: &yt_core::actions::MenuAction) {
         for f in self.feeds.values_mut() {
             while let Some(i) = f.cards.iter().position(|c| c.item.menu.contains(m)) {

@@ -304,6 +304,8 @@ pub enum YtFx {
     SubsPosition(String),
     /// Mark (`true`) or unmark videos as watched on this TV.
     MarkWatched(Vec<String>, bool),
+    /// Take a video out of "Continue watching" (until it is played again).
+    HideContinue(String),
     SignInStart,
     SignInCancel,
     SignOut,
@@ -437,6 +439,8 @@ enum Work {
     /// were cleared: another account or region) is dropped.
     Page { epoch: u64, key: FeedKey, page: yt_core::model::Page, append: bool, failed: Option<String> },
     Shelf { epoch: u64, key: FeedKey, row: usize, token: String, result: Result<(Vec<yt_core::model::Item>, Option<String>), String> },
+    /// The account's YouTube history, read for Home's "Continue watching" (of `feeds_epoch`).
+    ContinueHistory { epoch: u64, result: Result<Vec<yt_core::model::Item>, String> },
     Suggestions(Vec<String>),
     /// A sign-in worker's progress: (its run number, state). Only the latest run's count.
     SignIn(u32, SignIn),
@@ -717,6 +721,8 @@ impl AppRig {
     /// old lists are ignored when they arrive.
     fn clear_feeds(&mut self) {
         self.store.feeds.clear();
+        // Another account's history: read again with Home.
+        self.store.set_continue_history(None);
         self.library_page = None;
         self.feeds_epoch += 1;
         self.local_feeds();
@@ -1111,6 +1117,9 @@ impl AppRig {
             if due {
                 crate::log(&format!("feed {key:?}: loading again after a network failure"));
                 self.store.mark_loading(&key);
+                if key == FeedKey::Section(Section::Home) {
+                    self.fetch_continue_history(to);
+                }
                 let epoch = self.feeds_epoch;
                 let k = key.clone();
                 self.spawn(to, "feed", move |s| load_page(s, epoch, &k, None));
@@ -1172,6 +1181,23 @@ impl AppRig {
     }
 
     /// One live chat request (it waits its turn on the worker; see `crate::live_chat`).
+    /// Reads the account's YouTube history for "Continue watching" (what was watched on other
+    /// devices too), when that row is on and someone is signed in.
+    fn fetch_continue_history(&mut self, from: MachineId) {
+        if !self.store.settings.continue_watching_home {
+            return;
+        }
+        if !self.store.signed_in {
+            self.store.set_continue_history(None);
+            return;
+        }
+        let epoch = self.feeds_epoch;
+        self.spawn(from, "history", move |s| {
+            let result = with_session(s, |s| s.history()).map(|p| p.shelves.into_iter().flat_map(|sh| sh.items).collect()).map_err(|e| format!("{e:#}"));
+            Work::ContinueHistory { epoch, result }
+        });
+    }
+
     fn spawn_live_chat(&mut self, from: MachineId, poll: crate::live_chat::Poll) {
         let gen = poll.gen;
         self.spawn(from, "live chat", move |s| Work::LiveChat { gen, page: crate::live_chat::run(s, poll) });
@@ -1402,9 +1428,15 @@ impl AppRig {
         let mut out = Vec::new();
         for (addr, work) in done {
             match work {
-                Work::Page { epoch, .. } | Work::Shelf { epoch, .. } if epoch != self.feeds_epoch => {
+                Work::Page { epoch, .. } | Work::Shelf { epoch, .. } | Work::ContinueHistory { epoch, .. } if epoch != self.feeds_epoch => {
                     crate::log("feed: an answer for lists cleared since was dropped");
                 }
+                Work::ContinueHistory { result, .. } => match result {
+                    // Home's row changes in place (its `gen`), as after playing a video.
+                    Ok(items) => self.store.set_continue_history(Some(items)),
+                    // This TV's record still fills the row.
+                    Err(e) => crate::log(&format!("continue watching: history failed: {e}")),
+                },
                 Work::Page { key, page, append, failed, .. } if key == FeedKey::Section(Section::Library) => {
                     // The Library's YouTube part; the "On this TV" row goes in front of it. With
                     // playlists on this TV a failed YouTube part leaves those (no error page).
@@ -2244,6 +2276,9 @@ impl Rig<YtHost> for AppRig {
                     return;
                 }
                 self.store.mark_loading(&key);
+                if key == FeedKey::Section(Section::Home) {
+                    self.fetch_continue_history(from);
+                }
                 let epoch = self.feeds_epoch;
                 self.spawn(from, "feed", move |s| load_page(s, epoch, &key, None));
             }
@@ -2472,6 +2507,16 @@ impl Rig<YtHost> for AppRig {
                     self.store.subs_position = Some(id);
                 }
             }
+            YtFx::HideContinue(id) => {
+                let mut m = yt_core::memory::PlayerMemory::load();
+                m.hide_from_continue(&id);
+                if let Err(e) = m.save() {
+                    crate::log(&format!("player memory: save failed: {e:#}"));
+                }
+                self.store.resume = m;
+                self.store.refresh_continue_row();
+                _out.invalidate(plx_machine::present::Provenance::Input);
+            }
             YtFx::MarkWatched(ids, watched) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 self.store.watched.set(&ids, watched, now);
@@ -2543,6 +2588,7 @@ impl Rig<YtHost> for AppRig {
                 // "Continue watching on Home" shows or takes away its row at once.
                 if self.store.settings.continue_watching_home != continue_row {
                     self.store.refresh_continue_row();
+                    self.fetch_continue_history(from);
                 }
                 // "Search history" switched off forgets the searches made so far. (Done here, not
                 // in the option's change: the settings screen runs that on copies.)

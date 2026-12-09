@@ -334,6 +334,12 @@ pub struct Store {
     /// This TV's own record of the videos played here (positions, their cards): cards show how
     /// far a video was watched here, and Home's "Continue watching" row lists the unfinished ones.
     pub resume: yt_core::memory::PlayerMemory,
+    /// The unfinished videos of the account's YouTube history (every device), most recent first,
+    /// read when Home loads with "Continue watching" on ([`Store::set_continue_history`]).
+    pub continue_history: Vec<Item>,
+    /// The videos played here since `continue_history` was read, most recent first: they go
+    /// first in "Continue watching", with this TV's progress.
+    played_since_history: Vec<String>,
     /// Filters of the last search (the filters panel edits these).
     pub search_filters: yt_core::search_filters::Filters,
     pub comments: HashMap<String, Comments>,
@@ -530,6 +536,12 @@ impl Store {
 
     /// Takes the cards that carry menu action `m` out of every feed (the entry it removed),
     /// keeping each row's range in step.
+    /// The card is in Home's "Continue watching" row.
+    pub fn in_continue_row(&self, elem: u32) -> bool {
+        let Some(f) = self.feeds.get(&FeedKey::Section(Section::Home)).filter(|f| f.continue_row) else { return false };
+        f.cards[f.shelves[0].range.clone()].iter().any(|c| c.elem == elem)
+    }
+
     pub fn remove_cards_with_menu(&mut self, m: &yt_core::actions::MenuAction) {
         for f in self.feeds.values_mut() {
             while let Some(i) = f.cards.iter().position(|c| c.item.menu.contains(m)) {
@@ -598,13 +610,41 @@ impl Store {
         if !self.settings.continue_watching_home {
             return Vec::new();
         }
-        self.resume.continue_watching(CONTINUE_WATCHING_MAX).into_iter().filter(|it| !self.watched.contains(&it.id)).collect()
+        let local = self.resume.continue_watching(CONTINUE_WATCHING_MAX);
+        let here = |id: &str| local.iter().find(|it| it.id == id);
+        let mut out: Vec<Item> = Vec::new();
+        // Played here since YouTube's history was read: this TV's record is the newer one (a
+        // video finished here is in neither list).
+        // YouTube's card menu kept ("Remove from watch history").
+        let menu = |id: &str| self.continue_history.iter().find(|h| h.id == id).map(|h| h.menu.clone()).unwrap_or_default();
+        out.extend(self.played_since_history.iter().filter_map(|id| here(id).map(|it| Item { menu: menu(id), ..it.clone() })));
+        // YouTube's history (every device, in its order), then what only this TV has.
+        for it in self.continue_history.iter().chain(&local) {
+            if !self.played_since_history.contains(&it.id) && !out.iter().any(|o| o.id == it.id) {
+                out.push(it.clone());
+            }
+        }
+        out.retain(|it| !self.watched.contains(&it.id) && !self.resume.continue_hidden(&it.id));
+        out.truncate(CONTINUE_WATCHING_MAX);
+        out
+    }
+
+    /// The account's YouTube history was read: its unfinished videos (every device) go in
+    /// "Continue watching". `None`: signed out (this TV's record only).
+    pub fn set_continue_history(&mut self, history: Option<Vec<Item>>) {
+        self.continue_history = history.map(|h| continue_from_history(&h)).unwrap_or_default();
+        self.played_since_history.clear();
+        self.refresh_continue_row();
     }
 
     /// This TV's record changed (`resume`, the watched marks): the cards of `played` (the video
     /// just watched here) show its new progress, over YouTube's (as SmartTube's
     /// `VideoStateController` does), and Home's "Continue watching" row is built again in place.
     pub fn refresh_local_progress(&mut self, played: Option<&str>) {
+        if let Some(v) = played {
+            self.played_since_history.retain(|id| id != v);
+            self.played_since_history.insert(0, v.to_string());
+        }
         for f in self.feeds.values_mut() {
             let mut changed = false;
             for c in f.cards.iter_mut().filter(|c| played.is_some_and(|v| c.item.id == v)) {
@@ -864,6 +904,22 @@ impl<'a> Filter<'a> {
 pub const CONTINUE_WATCHING: &str = "Continue watching";
 /// Cards in that row at most.
 const CONTINUE_WATCHING_MAX: usize = 20;
+/// YouTube's progress from which a video of the history counts as finished (its end screen and
+/// credits are seldom watched).
+const HISTORY_FINISHED_PERCENT: u8 = 95;
+
+/// The videos of YouTube's history (a page of rows by day) worth continuing: partly watched,
+/// once each, in its order (most recent first).
+fn continue_from_history(items: &[Item]) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    for it in items {
+        let partly = it.progress.is_some_and(|p| (1..HISTORY_FINISHED_PERCENT).contains(&p));
+        if it.kind == ItemKind::Video && !it.id.is_empty() && partly && !out.iter().any(|o| o.id == it.id) {
+            out.push(it.clone());
+        }
+    }
+    out
+}
 
 /// How far this TV's record says `it` (a video's card) was watched: 1..=99, or 100 when watched
 /// to the end here. `None` for other cards and videos without a useful record.
@@ -979,6 +1035,49 @@ mod tests {
         assert_eq!(youtube_part(&st.resume, &st.cards(&home)[0].item), Some(10));
         assert_eq!(youtube_part(&st.resume, &st.cards(&home)[1].item), None);
         assert_eq!(youtube_part(&st.resume, &st.cards(&home)[2].item), None);
+    }
+
+    #[test]
+    fn continue_watching_from_youtube_history() {
+        let mut s = Settings::default();
+        s.continue_watching_home = true;
+        let mut st = Store::new(s);
+        let home = FeedKey::Section(Section::Home);
+        // Played on this TV only, and earlier on this TV (YouTube knows it too).
+        for id in ["tv", "both"] {
+            st.resume.remember_video(&video(id, None));
+            st.resume.set_position(id, 300, 1000);
+        }
+        st.apply(&home, home_page(), false);
+        assert_eq!(ids(&st, 0), ["both", "tv"]);
+
+        // YouTube's history (every device, most recent first): finished, barely-to-end and
+        // repeated ones left out; YouTube's progress kept.
+        let mut short = video("short", Some(40));
+        short.kind = ItemKind::Short;
+        let hist = vec![video("phone", Some(30)), video("done", Some(100)), video("credits", Some(97)), short, video("both", Some(60)), video("phone", Some(30)), video("none", None)];
+        st.set_continue_history(Some(hist));
+        assert_eq!(ids(&st, 0), ["phone", "both", "tv"], "YouTube's order, then this TV's own");
+        assert_eq!(st.cards(&home)[1].item.progress, Some(60));
+
+        // Played here since: first, with this TV's progress.
+        st.resume.remember_video(&video("phone", Some(30)));
+        st.resume.set_position("phone", 800, 1000);
+        st.refresh_local_progress(Some("phone"));
+        assert_eq!(ids(&st, 0), ["phone", "both", "tv"]);
+        assert_eq!(st.cards(&home)[0].item.progress, Some(80));
+        st.resume.set_position("both", 700, 1000);
+        st.refresh_local_progress(Some("both"));
+        assert_eq!(ids(&st, 0), ["both", "phone", "tv"]);
+        assert_eq!(st.cards(&home)[0].item.progress, Some(70));
+        // Finished here: gone, though YouTube's history still has it.
+        st.resume.set_position("phone", 999, 1000);
+        st.refresh_local_progress(Some("phone"));
+        assert_eq!(ids(&st, 0), ["both", "tv"]);
+
+        // Signed out / another account: this TV's record only.
+        st.set_continue_history(None);
+        assert_eq!(ids(&st, 0), ["both", "tv"]);
     }
 
     #[test]

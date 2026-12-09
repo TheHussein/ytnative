@@ -48,6 +48,9 @@ enum Act {
     GroupDelete(String, String),
     /// Mark (`true`) or unmark these videos as watched.
     MarkWatched(Vec<String>, bool),
+    /// Out of "Continue watching" (video id), and out of YouTube's watch history with its card's
+    /// own "Remove from watch history" when it has one.
+    HideContinue(String, Option<yt_core::actions::MenuAction>),
     OpenChannel(String),
     OpenPlaylist(String),
     BlockChannel(String),
@@ -558,6 +561,10 @@ impl MenuScreen {
                     tagged.push(("pin", tr("Pin to sidebar").to_string(), Act::Pin(card.title.clone(), browse_id.clone(), params.clone())));
                 }
             }
+            if let Some(v) = card.video_id().filter(|_| cx.views.store.in_continue_row(card.elem)) {
+                let history = card.item.menu.iter().find(|m| m.kind == yt_core::actions::MenuKind::RemoveFromHistory && m.token().is_some()).cloned();
+                tagged.push(("watched", tr("Remove from Continue watching").to_string(), Act::HideContinue(v.to_string(), history)));
+            }
             if let Some(v) = card.video_id() {
                 let marked = cx.views.store.watched.contains(v);
                 if marked {
@@ -1052,6 +1059,14 @@ impl MenuScreen {
             }
             Act::MarkWatched(ids, watched) => {
                 fx.push(Fx::App(YtFx::MarkWatched(ids.clone(), *watched)));
+                fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
+            }
+            Act::HideContinue(id, history) => {
+                fx.push(Fx::App(YtFx::HideContinue(id.clone())));
+                match history {
+                    Some(m) => fx.push(Fx::App(YtFx::Act(UserAction::Menu(m.clone())))),
+                    None => fx.push(Fx::App(YtFx::Toast(tr("Removed from Continue watching").to_string()))),
+                }
                 fx.push(Fx::Nav(NavOp::Dismiss(self.list.entry)));
             }
             Act::Unpin(id) => {

@@ -1,1 +1,2 @@
 - Fixed: opening Search with the TV's keyboard could close the app now and then, most often right after a video: the TV's keyboard code could go ahead before the TV had told it where the keyboard is
+- Fixed: on networks that block the addresses of YouTube's image servers, thumbnails and avatars never loaded; they now come through another Google server, and a blocked address gives up after a few seconds instead of twenty

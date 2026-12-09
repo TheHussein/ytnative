@@ -10,6 +10,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex};
 
 const WORKERS: usize = 3;
+/// A whole thumbnail download.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The picture for a video DeArrow has no thumbnail for: 0 YouTube's default, 1..3 its frame
 /// from the start / middle / end (set from the settings every frame).
@@ -83,7 +85,8 @@ impl Thumbs {
     }
 
     fn work(&'static self) {
-        let http = match yt_core::net::builder().timeout(std::time::Duration::from_secs(20)).build() {
+        // A blocked address gives up after the connect limit, not the whole 20 s (issue #55).
+        let http = match yt_core::net::builder().connect_timeout(yt_core::net::IMAGE_CONNECT_TIMEOUT).timeout(FETCH_TIMEOUT).build() {
             Ok(c) => c,
             Err(_) => return,
         };
@@ -137,7 +140,7 @@ fn fetch(http: &reqwest::blocking::Client, url: &str) -> Result<Decoded, PosterE
 }
 
 fn fetch_one(http: &reqwest::blocking::Client, url: &str) -> Result<Decoded, PosterError> {
-    let bytes = http.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).map_err(|_| PosterError::Fetch)?;
+    let bytes = yt_core::net::get_with_frontend_fallback(http, url, FETCH_TIMEOUT, crate::log).and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).map_err(|_| PosterError::Fetch)?;
     let (w, h, rgba) = plx_gfx::img::img_decode_owned(&bytes).ok_or(PosterError::Decode)?;
     // Storyboard sheets also light the bars around a narrow picture (ambient mode).
     if url.contains("/sb/") {

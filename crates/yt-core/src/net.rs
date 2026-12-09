@@ -54,6 +54,97 @@ pub fn client(timeout: Duration) -> reqwest::blocking::Client {
     builder().timeout(timeout).build().unwrap_or_default()
 }
 
+/// Image hosts that any Google front end serves (issue #55).
+const FRONTEND_HOSTS: &[&str] = &["i.ytimg.com", "i9.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com"];
+/// Names whose addresses are other Google front ends, tried when an image host cannot be reached.
+const FRONTEND_NAMES: &[&str] = &["www.google.com", "www.gstatic.com"];
+/// The most front-end addresses tried per host (each may take a connect timeout).
+const FRONTEND_TRIES: usize = 4;
+/// Connect + TLS limit for a front-end try and for image clients.
+pub const IMAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Per image host, once its own addresses failed: `Some` = a front end that answered (used for
+/// the rest of the session), `None` = none did (the normal path only, no more tries).
+static ROUTES: Mutex<Option<HashMap<String, Option<reqwest::blocking::Client>>>> = Mutex::new(None);
+/// One front-end search at a time; the other workers wait for its result.
+static PROBE: Mutex<()> = Mutex::new(());
+
+/// GET `url` with `http`. On some networks every address DNS gives for a Google image host is
+/// blocked (TCP connects, TLS never finishes, issue #55). When such a host fails to *connect*
+/// (an HTTP answer of any kind is left alone), the same request is tried on the addresses of
+/// another Google name: any Google front end serves any Google host, the URL, SNI and `Host` stay
+/// the original's, and the certificate must still validate for it, so only a real Google front
+/// end can answer. The working address is kept for the session. With a proxy set, the proxy
+/// connects, so this is skipped. On a network that reaches the host, nothing changes. `log`
+/// gets one line when a host's route is decided.
+pub fn get_with_frontend_fallback(http: &reqwest::blocking::Client, url: &str, timeout: Duration, log: impl Fn(&str)) -> reqwest::Result<reqwest::blocking::Response> {
+    let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    if !FRONTEND_HOSTS.contains(&host.as_str()) || proxy_set() {
+        return http.get(url).send();
+    }
+    if let Some(Some(c)) = route(&host) {
+        return c.get(url).send();
+    }
+    let err = match http.get(url).send() {
+        Err(e) if e.is_connect() => e,
+        other => return other,
+    };
+    let _one = PROBE.lock().unwrap_or_else(|p| p.into_inner());
+    match route(&host) {
+        Some(Some(c)) => return c.get(url).send(),
+        Some(None) => return Err(err),
+        None => {}
+    }
+    let found = frontend_addrs().into_iter().find_map(|addr| {
+        let c = reqwest::blocking::Client::builder()
+            .gzip(true)
+            .connect_timeout(IMAGE_CONNECT_TIMEOUT)
+            .timeout(timeout)
+            .resolve(&host, addr)
+            .build()
+            .ok()?;
+        let r = c.get(url).send().ok()?;
+        Some((c, r))
+    });
+    let mut routes = ROUTES.lock().unwrap_or_else(|p| p.into_inner());
+    let routes = routes.get_or_insert_with(HashMap::new);
+    match found {
+        Some((c, r)) => {
+            log(&format!("net: {host} could not be reached; using another Google front end"));
+            routes.insert(host, Some(c));
+            Ok(r)
+        }
+        None => {
+            log(&format!("net: {host} could not be reached, nor any other Google front end"));
+            routes.insert(host, None);
+            Err(err)
+        }
+    }
+}
+
+fn route(host: &str) -> Option<Option<reqwest::blocking::Client>> {
+    ROUTES.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.get(host).cloned()
+}
+
+fn proxy_set() -> bool {
+    CONFIG.read().unwrap().as_ref().is_some_and(|c| !c.proxy.is_empty())
+}
+
+/// Addresses of other Google front ends (system resolver), IPv4 first, at most [`FRONTEND_TRIES`].
+fn frontend_addrs() -> Vec<SocketAddr> {
+    let mut v: Vec<SocketAddr> = Vec::new();
+    for name in FRONTEND_NAMES {
+        for a in (*name, 443).to_socket_addrs().into_iter().flatten() {
+            if !v.contains(&a) {
+                v.push(a);
+            }
+        }
+    }
+    v.sort_by_key(|a| a.is_ipv6());
+    v.truncate(FRONTEND_TRIES);
+    v
+}
+
 fn doh_endpoint(name: &str) -> Result<String> {
     Ok(match name {
         "" | "off" => bail!("DoH off"),
@@ -195,6 +286,24 @@ mod tests {
         assert!(doh_endpoint("https://[2606:4700::1111]/dns-query").is_ok());
         assert!(configure(NetConfig { proxy: "socks5h://127.0.0.1:1080".into(), doh: "off".into() }).is_ok());
         assert!(configure(NetConfig { proxy: "not a url".into(), doh: String::new() }).is_err());
+    }
+
+    #[test]
+    #[ignore = "network"]
+    fn blocked_image_host_falls_back_to_another_front_end() {
+        // i.ytimg.com pointed at an address nothing answers on, as on the networks of #55.
+        let blocked = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .resolve("i.ytimg.com", "10.255.255.1:443".parse().unwrap())
+            .build()
+            .unwrap();
+        let url = "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg";
+        let lines = Mutex::new(Vec::new());
+        let r = get_with_frontend_fallback(&blocked, url, Duration::from_secs(10), |l| lines.lock().unwrap().push(l.to_string())).unwrap();
+        assert!(r.status().is_success());
+        assert!(lines.lock().unwrap()[0].contains("another Google front end"));
+        // Pinned: the next request goes straight to the front end.
+        assert!(get_with_frontend_fallback(&blocked, url, Duration::from_secs(10), |_| panic!("probed again")).unwrap().status().is_success());
     }
 
     #[test]

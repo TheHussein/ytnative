@@ -164,6 +164,12 @@ Everything SmartTube users expect, rebuilt for webOS:
 - Interface in 46 languages (all of SmartTube's), following the TV's language; YouTube is asked in
   the same language, so titles and dates come as youtube.com shows them there.
 - Settings backup and restore (USB or app storage).
+- **Filtered networks:** DNS over HTTPS (Settings > Remote control), and a proxy for the app's
+  own traffic: `"proxy_url"` in `settings.json` in the app's data folder, `http://`, `socks5://`
+  or `socks5h://host:port` (`socks5h` lets the proxy look up the names too, which also gets
+  around DNS filtering). When a network blocks the addresses of YouTube's image servers,
+  thumbnails are fetched through another Google server instead. Video is fetched by the TV's
+  player directly, without the proxy.
 - **Problem report** (Settings > Account & about): the app's logs on screen, and a QR code to
   download them on a phone on the same Wi-Fi, with sign-in tokens and stream addresses removed.
   Attach the report when you open an issue.

@@ -5,4 +5,3 @@
 - Problem reports now show where the system player stopped and what it reported, to find why videos freeze after a few seconds on some TVs
 - New: "Continue watching on Home" also lists the videos you left part way on your other devices (signed in, from your YouTube watch history), the most recent first
 - New: "Remove from Continue watching" in a video's menu in that row; for a video from your YouTube history it also removes it from your watch history
-- Changed: the "Continue watching" row on Home is now on by default, also for those who had not changed the setting (turn it off in Settings > Interface)

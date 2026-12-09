@@ -481,8 +481,6 @@ pub struct Settings {
     /// Home starts with a "Continue watching" row: the videos left part way (on this TV, and on
     /// other devices when signed in).
     pub continue_watching_home: bool,
-    /// "Continue watching" was switched on once for settings saved while it was off by default.
-    pub continue_watching_offered: bool,
     pub hide_watched_subscriptions: bool,
     pub hide_upcoming_home: bool,
     pub hide_upcoming_subscriptions: bool,
@@ -665,8 +663,7 @@ impl Default for Settings {
             hide_watched_watch_later: false,
             hide_shorts_everywhere: false,
             hide_watched_home: false,
-            continue_watching_home: true,
-            continue_watching_offered: true,
+            continue_watching_home: false,
             hide_watched_subscriptions: false,
             hide_upcoming_home: false,
             hide_upcoming_subscriptions: false,
@@ -800,11 +797,6 @@ impl Settings {
             }
             self.notifications_offered = true;
         }
-        // "Continue watching" came off by default (0.2.81 to 0.2.87): on once, like a new install.
-        if !has("continue_watching_offered") {
-            self.continue_watching_home = true;
-            self.continue_watching_offered = true;
-        }
         if !has("playback_mode") {
             self.playback_mode = match v["repeat"].as_str() {
                 Some("Off") => PlaybackMode::PauseEach,
@@ -880,16 +872,6 @@ mod tests {
         assert!(Settings::from_json(Some(serde_json::json!({"codec": "Avc"}))).device_checked);
         assert!(!Settings::from_json(Some(serde_json::json!({"device_checked": false}))).device_checked);
         assert!(!Settings::from_json(None).device_checked);
-    }
-
-    #[test]
-    fn continue_watching_comes_on_once() {
-        assert!(Settings::default().continue_watching_home);
-        // Saved while it was off by default: on.
-        assert!(Settings::from_json(Some(serde_json::json!({"continue_watching_home": false}))).continue_watching_home);
-        // Turned off afterwards: it stays off.
-        let off = serde_json::json!({"continue_watching_home": false, "continue_watching_offered": true});
-        assert!(!Settings::from_json(Some(off)).continue_watching_home);
     }
 
     #[test]

@@ -553,6 +553,12 @@ fn main() {
                     sdl::SDL_APP_WILLENTERBACKGROUND | sdl::SDL_APP_DIDENTERBACKGROUND => {
                         if foreground {
                             log("lifecycle: background");
+                            // Behind another app nothing plays on: the viewer finds the video
+                            // paused where they left it, not a later one started unseen.
+                            if rig.playing() {
+                                log("player: paused for the background");
+                                rig.player.pause();
+                            }
                         }
                         foreground = false;
                         wl::release();

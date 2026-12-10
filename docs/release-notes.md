@@ -1,1 +1,2 @@
 - Fixed: History showed only the first 15 videos; it now loads more as you scroll down
+- Fixed: after pressing Home during a 4K, VP9 or AV1 video, it kept playing unseen, and could run to its end and start the next video; it now pauses

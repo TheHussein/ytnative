@@ -97,6 +97,13 @@ impl Player {
         }
     }
 
+    pub fn pause(&mut self) {
+        let mut s = self.status.lock().unwrap();
+        if s.phase == Phase::Playing {
+            s.phase = Phase::Paused;
+        }
+    }
+
     pub fn toggle_pause(&mut self) {
         let mut s = self.status.lock().unwrap();
         s.phase = match s.phase {

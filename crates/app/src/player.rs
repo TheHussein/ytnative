@@ -468,6 +468,22 @@ impl Player {
         self.status.lock().unwrap().phase = Phase::Failed(why.to_string());
     }
 
+    /// Pauses whatever plays (nothing when it is already paused): the app went to the background.
+    /// Engine B's pipeline keeps running behind another app otherwise, unseen, and a video that
+    /// reached its end there started the next one (and a SponsorBlock skip ran it to the end).
+    pub fn pause(&mut self) {
+        if self.feed.active() {
+            return self.feed.pause();
+        }
+        let Some(luna) = self.luna else { return };
+        let Some(mid) = self.media_id.lock().unwrap().clone() else { return };
+        self.status.lock().unwrap().pause_asked = true;
+        let payload = format!(r#"{{"mediaId":{}}}"#, json_str(&mid));
+        let _ = plx_base::task::spawn("media", move || {
+            luna.call("luna://com.webos.media/pause", &payload);
+        });
+    }
+
     pub fn toggle_pause(&mut self) {
         if self.feed.active() {
             return self.feed.toggle_pause();

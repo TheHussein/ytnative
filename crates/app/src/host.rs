@@ -527,6 +527,8 @@ pub struct AppRig {
     sb: yt_core::ext::sponsorblock::SkipTracker,
     /// A jump the user may take with OK ("Ask" action): (target ms, label, offered until ms).
     pub sb_offer: Option<(u64, String, u64)>,
+    /// Where the playback was when the offer came (a seek back before it withdraws it).
+    sb_offer_at: u64,
     /// The video whose highlight was handled.
     highlight_for: String,
     /// The video the paid-promotion notice was shown for.
@@ -556,6 +558,9 @@ pub struct AppRig {
     /// The video to start again where it was after the TV took the decoder back, for the frame
     /// loop: started once the app is in front again or a key is pressed.
     pub decoder_restart: Option<(String, Option<String>)>,
+    /// A video restarted after the TV took the decoder back while it was paused: paused again
+    /// as soon as it plays, so the viewer finds it as they left it.
+    restart_paused: Option<String>,
     /// The video that has played since it started (a playback error after that is retried), and
     /// the video already retried once after an error, so a lasting fault ends in the error.
     played: Option<String>,
@@ -652,6 +657,7 @@ impl AppRig {
             player: Player::new(),
             sb: Default::default(),
             sb_offer: None,
+            sb_offer_at: 0,
             highlight_for: String::new(),
             paid_noticed: String::new(),
             raw_extras: Default::default(),
@@ -662,6 +668,7 @@ impl AppRig {
             feed_no_rate: false,
             system_restart: None,
             decoder_restart: None,
+            restart_paused: None,
             played: None,
             error_retried: None,
             restart_rate: None,
@@ -1374,12 +1381,31 @@ impl AppRig {
         // The TV took the decoder back (another app, the screensaver): the same video again from
         // here, once the viewer is back (the frame loop decides when).
         if self.player_view.decoder_revoked && self.decoder_restart.is_none() {
-            self.player.status.lock().unwrap().decoder_revoked = false;
+            let paused = {
+                let mut st = self.player.status.lock().unwrap();
+                st.decoder_revoked = false;
+                std::mem::take(&mut st.revoked_paused)
+            };
             let v = self.player_view.video_id.clone();
             if !v.is_empty() {
-                crate::log(&format!("decoder taken back: {v} restarts at {} ms when the viewer is back", self.player_view.position_ms));
+                crate::log(&format!("decoder taken back: {v} restarts at {} ms when the viewer is back{}", self.player_view.position_ms, if paused { ", paused" } else { "" }));
                 self.pending_start = Some((v.clone(), self.player_view.position_ms));
+                // Not also the error retry below: the revoke ends the pipeline with an error, and
+                // once the frame loop has taken the restart, that retry started the video a
+                // second time (from its saved resume point, not from here).
+                self.played = None;
+                self.restart_paused = paused.then(|| v.clone());
                 self.decoder_restart = Some((v, self.current_playlist.clone()));
+            }
+        }
+        // The restart of a video that was paused: paused again once it plays.
+        if let Some(v) = self.restart_paused.clone() {
+            if self.player_view.video_id != v && !self.player_view.video_id.is_empty() {
+                self.restart_paused = None; // another video meanwhile
+            } else if self.player_view.phase == Phase::Playing && self.decoder_restart.is_none() {
+                self.restart_paused = None;
+                crate::log(&format!("decoder taken back: {v} back, paused as it was"));
+                self.player.pause();
             }
         }
         // A playback error part way into a video (the TV's player gave up: "Playing error"):
@@ -1700,19 +1726,19 @@ impl AppRig {
     fn sponsorblock(&mut self, now_ms: u32) {
         use crate::settings::SbAction;
         use yt_core::ext::sponsorblock::Category;
-        if self.player_view.phase != Phase::Playing || !self.store.settings.sponsorblock {
+        if !self.store.settings.sponsorblock || self.sb_excluded() {
+            self.sb_offer = None;
             return;
         }
-        if self.sb_excluded() {
-            self.sb_offer = None;
+        if self.player_view.phase != Phase::Playing {
             return;
         }
         let ex = self.raw_extras.clone();
         let pos = self.player_view.position_ms;
-        if let Some((_, _, until)) = &self.sb_offer {
-            if pos >= *until {
-                self.sb_offer = None;
-            }
+        // Gone past it, or back before where it was offered (a seek back): OK would otherwise
+        // still jump to the segment's end from anywhere.
+        if self.sb_offer.as_ref().is_some_and(|(_, _, until)| pos >= *until) || pos + 2_000 < self.sb_offer_at {
+            self.sb_offer = None;
         }
         // The highlight, once per video when it starts: jump there, or offer the jump.
         if self.highlight_for != self.player_view.video_id {
@@ -1737,7 +1763,10 @@ impl AppRig {
             match e {
                 SbEffect::Seek(to) => self.player.seek_to(to),
                 SbEffect::Toast(m) => self.store.toast(m, now_ms),
-                SbEffect::Offer { to, label, until } => self.sb_offer = Some((to, label, until)),
+                SbEffect::Offer { to, label, until } => {
+                    self.sb_offer_at = self.player_view.position_ms;
+                    self.sb_offer = Some((to, label, until));
+                }
             }
         }
     }
@@ -2485,7 +2514,11 @@ impl Rig<YtHost> for AppRig {
                 let v = &self.player_view;
                 // Only a video that really played reports where it is (a BACK while resolving would
                 // otherwise store 0 over the resume point).
-                let played = matches!(v.phase, crate::player::Phase::Playing | crate::player::Phase::Paused | crate::player::Phase::Ended);
+                // An engine B seek (Loading meanwhile) still counts as played; a resume seek still
+                // on its way on engine A does not (its position is the start's 0:00).
+                let played = (matches!(v.phase, crate::player::Phase::Playing | crate::player::Phase::Paused | crate::player::Phase::Ended)
+                    || self.played.as_deref() == Some(v.video_id.as_str()))
+                    && !self.player.status.lock().unwrap().start_seek_pending();
                 if crate::playback_rules::keeps_position(&v.video_id, v.duration_ms, played, v.live, self.store.settings.resume_live, self.history_for(&v.video_id)) {
                     let mut m = yt_core::memory::PlayerMemory::load();
                     m.set_position(&v.video_id, v.position_ms / 1000, v.duration_ms / 1000);
@@ -2505,6 +2538,13 @@ impl Rig<YtHost> for AppRig {
             }
             YtFx::SetSleep(mins) => {
                 self.store.sleep = (mins > 0).then(|| crate::store::SleepTimer::start(mins, self.now_ms));
+            }
+            // Play on a video that has ended ("When a video ends: Stop" leaves it on screen):
+            // it plays again from the start, instead of a pause sent to a pipeline at its end.
+            YtFx::TogglePause | YtFx::OkInPlayer if self.player_view.phase == Phase::Ended && !self.player_view.video_id.is_empty() => {
+                let video_id = self.player_view.video_id.clone();
+                let playlist = self.current_playlist.clone();
+                self.app_fx(from, YtFx::Replay { video_id, playlist }, _p, _out);
             }
             YtFx::TogglePause => self.player.toggle_pause(),
             YtFx::OkInPlayer => {

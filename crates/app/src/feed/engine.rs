@@ -702,7 +702,10 @@ fn session(sh: &Arc<Shared>, plan: &Plan, ctl: &SourceCtl, video: &Lane, audio: 
                 break Err(format!("The TV's video player refused this video: error {num} {}", s.chars().take(120).collect::<String>()));
             }
             if num == DECODER_REVOKED {
-                sh.status.lock().unwrap().decoder_revoked = true;
+                let mut st = sh.status.lock().unwrap();
+                st.decoder_revoked = true;
+                st.revoked_paused = user_paused;
+                drop(st);
                 break Err("the TV took the video decoder back".into());
             }
         }

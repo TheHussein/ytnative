@@ -50,6 +50,10 @@ pub struct PlayerScreen {
     playlist: Option<String>,
     hud: bool,
     ended_handled: bool,
+    /// A page is over the player (Info, comments, chapters): its timers still run, but a page
+    /// operation would act on that page, not on the player (a Replace swapped the Info page out
+    /// and left this player running under the next one), so the end waits until it is uncovered.
+    covered: bool,
     /// Show the storyboard preview until this time (ms, views.now_ms clock).
     preview_until: u32,
     /// "Confirm seeking with OK": where OK will jump (ms).
@@ -108,6 +112,7 @@ impl PlayerScreen {
             playlist,
             hud: true,
             ended_handled: false,
+            covered: false,
             preview_until: 0,
             seek_target: None,
             pointer: None,
@@ -688,7 +693,12 @@ impl Machine<YtHost> for PlayerScreen {
                 ui::set_player_dim(0, false);
                 Handled::Yes
             }
+            ScreenEvent::Cover => {
+                self.covered = true;
+                Handled::No
+            }
             ScreenEvent::Uncover => {
+                self.covered = false;
                 // Back from a menu (keys pressed there): the video details show again, the
                 // dimming timeout starts over.
                 self.last_key_ms = cx.views.now_ms;
@@ -756,7 +766,7 @@ impl Machine<YtHost> for PlayerScreen {
                 if p.phase != Phase::Ended {
                     self.ended_handled = false; // seeking back from the end ends it again later
                 }
-                if p.phase == Phase::Ended && !self.ended_handled {
+                if p.phase == Phase::Ended && !self.ended_handled && !self.covered {
                     self.ended_handled = true;
                     self.on_ended(cx, fx);
                 }

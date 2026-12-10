@@ -1,2 +1,10 @@
 - Fixed: History showed only the first 15 videos; it now loads more as you scroll down
 - Fixed: after pressing Home during a 4K, VP9 or AV1 video, it kept playing unseen, and could run to its end and start the next video; it now pauses
+- Fixed: a video still starting when you pressed Home could play on unseen; a phone casting a video while another app is open now brings ytnative to the front
+- Fixed: after the TV took the player back (another app, the screensaver), a paused video came back playing, and could start twice from the wrong place
+- Fixed: coming back to the app could blank the screen at once (with the idle screen-off setting) or leave it black
+- Fixed: a video ending while Info, comments or a menu was open over it switched the wrong page and could later skip a video; the next one now starts when you close it
+- Fixed: pressing BACK just after a resumed video started could reset its saved position, and BACK right after a seek kept the old one
+- Fixed: watch history recorded videos that never started playing, and counted parts skipped by a seek or SponsorBlock as watched
+- Fixed: a SponsorBlock "Ask" offer stayed after seeking back before the segment or turning SponsorBlock off
+- Fixed: Play on a video that had ended did nothing; it now plays it again

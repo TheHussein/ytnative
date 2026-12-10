@@ -387,6 +387,10 @@ fn main() {
         let mut foreground = true;
         // A key or a return to the foreground since the TV took the decoder back.
         let mut viewer_back = false;
+        // Behind another app nothing plays: the last pause sent for that (ms), and until when a
+        // phone's video may start while the app is being brought back to the front for it.
+        let mut bg_paused_at: Option<u32> = None;
+        let mut raising_until = 0u32;
         // A video from a phone or a link waiting for the page over the player to close
         // (`replace_player`): the player's entry, the page that was over it, and the video.
         let mut play_after_pop: Option<AfterPop> = None;
@@ -553,12 +557,6 @@ fn main() {
                     sdl::SDL_APP_WILLENTERBACKGROUND | sdl::SDL_APP_DIDENTERBACKGROUND => {
                         if foreground {
                             log("lifecycle: background");
-                            // Behind another app nothing plays on: the viewer finds the video
-                            // paused where they left it, not a later one started unseen.
-                            if rig.playing() {
-                                log("player: paused for the background");
-                                rig.player.pause();
-                            }
                         }
                         foreground = false;
                         wl::release();
@@ -567,6 +565,15 @@ fn main() {
                         log("lifecycle: foreground");
                         foreground = true;
                         viewer_back = true;
+                        // The time away is not idle time in front of the app: no blank the moment
+                        // it is back, and no black "screen off" over the video paused meanwhile.
+                        last_input = now;
+                        rig.last_key_ms = now;
+                        if blanked {
+                            blanked = false;
+                            plx_machine::idle::invalidate();
+                        }
+                        screen_off = false;
                         wl::grab(win);
                     }
                     _ => {}
@@ -620,10 +627,24 @@ fn main() {
             if playing {
                 last_input = now;
             }
+            // Behind another app nothing plays on: the viewer finds the video paused where they
+            // left it, not a later one started unseen (a SponsorBlock skip ran
+            // it to its end and "Play next" went on). Checked every frame, not only on the way
+            // out: a video still starting then plays once it has loaded. Once a second at most.
+            if !foreground && playing && now.wrapping_sub(raising_until) as i32 > 0 {
+                if bg_paused_at.is_none_or(|t| now.wrapping_sub(t) >= 1000) {
+                    log("player: paused for the background");
+                    rig.player.pause();
+                    bg_paused_at = Some(now);
+                }
+            } else {
+                bg_paused_at = None;
+            }
 
             // A speed engine B refused: the same video again, on the system player (the player
             // screen is replaced, so its Mount starts the playback).
-            if let Some((video_id, playlist)) = rig.system_restart.take() {
+            // Held while another app is in front: it would only play there unseen.
+            if let Some((video_id, playlist)) = rig.system_restart.take_if(|_| foreground) {
                 if d.top_screen().map(|s| s.name()) == Some("player") {
                     d.request(MachineId::Nav, NavOp::Replace(YtArg::Player { video_id, playlist }));
                 }
@@ -665,6 +686,12 @@ fn main() {
                             rig.pending_start = Some((video_id.clone(), ms));
                         }
                         let arg = YtArg::Player { video_id, playlist };
+                        // Cast while another app is in front: the app comes to the front for it,
+                        // as YouTube's own does (else it would play unseen, or be held paused).
+                        if !foreground {
+                            raising_until = now.wrapping_add(8000);
+                            bring_to_front();
+                        }
                         if in_player {
                             replace_player(&mut d, arg, &mut play_after_pop);
                         } else {
@@ -1221,4 +1248,20 @@ mod deeplink_tests {
         assert!(matches!(deeplink(r#"{"contentTarget":"search_query=big+buck%20bunny"}"#), Some(Link::Search(q)) if q == "big buck bunny"));
         assert!(deeplink(r#"{"parameters":{}}"#).is_none());
     }
+}
+
+/// Asks the TV to bring this app to the front (a phone cast to it while another app was there).
+fn bring_to_front() {
+    log("lounge: bringing the app to the front for the phone's video");
+    #[cfg(not(windows))]
+    std::thread::spawn(|| {
+        let payload = format!(r#"{{"id":"{}"}}"#, plx_base::paths::app_id());
+        match crate::ls2::Luna::sdl_app() {
+            Ok(luna) => {
+                let r = luna.call("luna://com.webos.applicationManager/launch", &payload);
+                log(&format!("lounge: launch -> {r}"));
+            }
+            Err(e) => log(&format!("lounge: no app connection to come to the front: {e}")),
+        }
+    });
 }

@@ -120,6 +120,12 @@ pub struct Status {
     /// Engine B: the TV took the video decoder back (another app or the screensaver wanted it);
     /// the host starts the video again from here once the viewer is back.
     pub decoder_revoked: bool,
+    /// The video was paused when the decoder was taken back: it comes back paused.
+    pub revoked_paused: bool,
+    /// Engine A: the resume seek this start still has to make (its target, and until when it
+    /// counts): the positions reported meanwhile are the start's 0:00, not where the viewer is,
+    /// so a BACK then must not store them over the resume point.
+    pub start_seek: Option<(u64, std::time::Instant)>,
     /// A live stream (engine B): `position_ms` is stream time, `live_edge_ms` the newest media.
     pub live: bool,
     pub live_edge_ms: u64,
@@ -211,6 +217,14 @@ impl Status {
             self.seek_hold = None;
         }
         self.position_ms = t;
+        if self.start_seek.is_some_and(|(to, until)| t + 5_000 >= to || std::time::Instant::now() >= until) {
+            self.start_seek = None;
+        }
+    }
+
+    /// Where the viewer is, unless a resume seek is still on its way (see `start_seek`).
+    pub fn start_seek_pending(&self) -> bool {
+        self.start_seek.is_some_and(|(_, until)| std::time::Instant::now() < until)
     }
 }
 
@@ -808,6 +822,7 @@ fn run(
         // A seek sent right after play is answered "No Error" and ignored (the C3 started a
         // resumed video from 0:00): wait until the pipeline plays, then seek, and once more if
         // the position did not move there.
+        status.lock().unwrap().start_seek = Some((ms, std::time::Instant::now() + std::time::Duration::from_secs(25)));
         let seek = |why: &str| {
             let r = luna.call("luna://com.webos.media/seek", &format!(r#"{{"mediaId":{},"position":{ms}}}"#, json_str(&mid)));
             crate::log(&format!("player: start at {ms} ms ({why}) -> {r}"));
@@ -909,6 +924,20 @@ fn track_history(video_id: &str, session: &Mutex<Option<yt_core::session::Sessio
         }
     };
     let pos = |s: &Status| s.position_ms as f64 / 1000.0;
+    // Nothing is reported for a video that never plays (left while loading, or failing on
+    // engine B after the handoff): the history entry is made once it does.
+    loop {
+        let s = status.lock().unwrap();
+        let current = gen.load(std::sync::atomic::Ordering::SeqCst) == my_gen && s.video_id == video_id;
+        if !current || matches!(s.phase, Phase::Idle | Phase::Failed(_)) {
+            return;
+        }
+        if matches!(s.phase, Phase::Playing | Phase::Ended) && !s.start_seek_pending() {
+            break;
+        }
+        drop(s);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     let start = pos(&status.lock().unwrap());
     if let Err(e) = crate::host::with_session(session, |s| s.report_start(&mut t, start)) {
         crate::log(&format!("history: start ping failed: {e:#}"));
@@ -926,7 +955,20 @@ fn track_history(video_id: &str, session: &Mutex<Option<yt_core::session::Sessio
                 let _ = crate::host::with_session(session, |se| se.report_end(&mut t, end));
                 return;
             }
-            last = pos(&s);
+            let now = pos(&s);
+            let rate = s.rate.max(1.0) as f64;
+            drop(s);
+            // A seek or a skip (a jump the second's playback cannot explain): what was watched up
+            // to it is reported, and the watch time goes on from where it landed, so the skipped
+            // part is not counted as watched.
+            if now > last + 2.0 * rate + 2.0 || now + 2.0 < last {
+                let _ = crate::host::with_session(session, |se| {
+                    let r = se.report_progress(&mut t, last, true);
+                    se.report_seek(&mut t, now);
+                    r
+                });
+            }
+            last = now;
         }
         let playing = status.lock().unwrap().phase == Phase::Playing;
         if let Err(e) = crate::host::with_session(session, |s| s.report_progress(&mut t, last, playing)) {

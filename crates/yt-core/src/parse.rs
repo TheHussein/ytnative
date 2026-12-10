@@ -386,6 +386,8 @@ pub fn shelf_continuation(resp: &Value) -> (Vec<Item>, Option<String>) {
 fn page_continuation(resp: &Value) -> Option<String> {
     let candidates = [
         &resp["contents"]["tvBrowseRenderer"]["content"]["tvSurfaceContentRenderer"]["content"]["sectionListRenderer"]["continuations"],
+        // A page that is one grid (History): its grid's token loads the next rows.
+        &resp["contents"]["tvBrowseRenderer"]["content"]["tvSurfaceContentRenderer"]["content"]["gridRenderer"]["continuations"],
         &resp["contents"]["sectionListRenderer"]["continuations"],
         &resp["continuationContents"]["sectionListContinuation"]["continuations"],
         &resp["continuationContents"]["gridContinuation"]["continuations"],
@@ -422,6 +424,15 @@ fn continuation_token(c: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_page_that_is_one_grid_continues_with_the_grids_token() {
+        // History: the surface holds a single gridRenderer, and its token is the next rows'.
+        let resp = serde_json::json!({ "contents": { "tvBrowseRenderer": { "content": { "tvSurfaceContentRenderer": { "content": {
+            "gridRenderer": { "items": [], "continuations": [{ "nextContinuationData": { "continuation": "NEXT" } }] }
+        }}}}}});
+        assert_eq!(page(&resp).continuation.as_deref(), Some("NEXT"));
+    }
 
     #[test]
     fn a_tabbed_page_goes_on_from_its_shown_tab() {

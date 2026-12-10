@@ -1,0 +1,1 @@
+- Fixed: History showed only the first 15 videos; it now loads more as you scroll down

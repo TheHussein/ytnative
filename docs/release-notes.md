@@ -8,3 +8,4 @@
 - Fixed: watch history recorded videos that never started playing, and counted parts skipped by a seek or SponsorBlock as watched
 - Fixed: a SponsorBlock "Ask" offer stayed after seeking back before the segment or turning SponsorBlock off
 - Fixed: Play on a video that had ended did nothing; it now plays it again
+- Developers: the app's tests now pass on macOS and Linux too (#60, thanks @TheHussein)

@@ -1,6 +1,8 @@
 - Fixed: typing with the Magic Remote on the TV's keyboard, the pointer disappeared after each letter (#49, thanks @tydamn)
 - Fixed: installing an update failed on some TVs (an LG BX) with "Not permitted to send to org.webosbrew.hbchannel.service"
 - New: the accent colour setting shows each colour next to its name
+- Fixed: on webOS TV Lite sets (JVC and other brands) videos froze after a few seconds; they now play through engine B (#56, thanks @wtfareu)
+- Fixed: a long value in settings (an update error, an address) was cut off; on the selected row it now scrolls like the titles
 - Fixed: settings changes could be lost after a restart on webOS 26
 - Fixed: when loading more videos failed, the list went back to the top (and the Library lost its YouTube part)
 - Fixed: stopping or starting a video from the phone did not work while the video's info page was open

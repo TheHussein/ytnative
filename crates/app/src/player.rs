@@ -249,20 +249,34 @@ struct Handoff {
 
 /// Engine B takes live streams (LG's HLS player stalls on YouTube's split-audio live playlists)
 /// and, when preferred, videos whose best format is above 1080p or not H.264. On webOS 4 (`acb`)
-/// it takes everything it can play: engine A has no video plane there.
+/// it takes everything it can play: engine A has no video plane there. On webOS TV Lite (other
+/// brands' sets) too: the system player there stops loading the video after a few seconds while
+/// it still reports playing (#56).
 #[cfg(not(windows))]
 fn wants_feed(resolved: &yt_core::streams::Resolved, prefs: &crate::feed::Prefs, prefer: bool, acb: bool) -> bool {
     if !crate::feed::FeedPlayer::available() {
         return false;
     }
     match crate::feed::FeedPlayer::choose(resolved, prefs) {
-        Some(_) if acb || resolved.is_live => true,
+        Some(_) if acb || resolved.is_live || tv_lite() => true,
         // "Audio delay" is applied by engine B only: it takes every video it can play then,
         // whatever the engine setting (the system player has no way to shift the sound).
         Some(_) if crate::settings::AUDIO_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed) != 0 => true,
         Some(c) => prefer && (c.video_codec != crate::feed::VideoCodec::H264 || c.video["height"].as_u64().unwrap_or(0) > 1080),
         None => false,
     }
+}
+
+/// webOS TV Lite, the webOS LG licenses to other brands (JVC and others): `webos_name` in nyx's
+/// os_info is "webOS TV Lite" there and "webOS TV" on LG's own sets.
+#[cfg(not(windows))]
+fn tv_lite() -> bool {
+    lite_name(&plx_platform::tv::device::info().name)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn lite_name(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("lite")
 }
 
 #[cfg(not(windows))]
@@ -1124,6 +1138,13 @@ mod pick_track_tests {
 #[cfg(test)]
 mod seek_hold_tests {
     use super::Status;
+
+    #[test]
+    fn only_webos_tv_lite_counts_as_lite() {
+        assert!(super::lite_name("webOS TV Lite"));
+        assert!(!super::lite_name("webOS TV"));
+        assert!(!super::lite_name(""));
+    }
 
     #[test]
     fn a_seek_target_stays_until_the_playback_gets_there() {

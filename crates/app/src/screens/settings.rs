@@ -1275,7 +1275,7 @@ impl SettingsScreen {
                         SWITCH_W
                     } else {
                         let c = chevron(p, right, r, ink);
-                        let w = c + value(p, m, crate::i18n::tr(&v), right - c, ty, r.w, ink);
+                        let w = c + value(p, m, crate::i18n::tr(&v), right - c, ty, r.w, ink, focused);
                         // The accent colour: a sample of it before its name.
                         match ui::accent_named(&v).filter(|_| *label == ACCENT) {
                             Some(col) => {
@@ -1289,15 +1289,15 @@ impl SettingsScreen {
                 }
                 Item::Page(..) | Item::Hit(..) => chevron(p, right, r, ink),
                 // The value is content (a code, an address, a version) or translated where made.
-                Item::Info(_, get) => value(p, m, &get(cx), right, ty, r.w, if focused { ui::WHITE } else { [1.0, 1.0, 1.0, 0.8] }),
-                Item::Blocked(_) => value(p, m, crate::i18n::tr("Unblock"), right, ty, r.w, if focused { ui::WHITE } else { ui::FAINT }),
+                Item::Info(_, get) => value(p, m, &get(cx), right, ty, r.w, if focused { ui::WHITE } else { [1.0, 1.0, 1.0, 0.8] }, focused),
+                Item::Blocked(_) => value(p, m, crate::i18n::tr("Unblock"), right, ty, r.w, if focused { ui::WHITE } else { ui::FAINT }, focused),
                 Item::Action(..) => 0.0,
                 // Typed content: shown as it is.
                 Item::Text(_, get, _) => {
                     let c = chevron(p, right, r, ink);
-                    c + value(p, m, &get(s), right - c, ty, r.w, ink)
+                    c + value(p, m, &get(s), right - c, ty, r.w, ink, focused)
                 }
-                Item::CardItem(_) if moving => value(p, m, crate::i18n::tr("Up / Down to move, OK to place"), right, ty, r.w, ui::WHITE),
+                Item::CardItem(_) if moving => value(p, m, crate::i18n::tr("Up / Down to move, OK to place"), right, ty, r.w, ui::WHITE, focused),
                 Item::CardItem(c) => {
                     let shown = s.card_menu.get(*c).is_some_and(|k| !s.card_menu_hidden.contains(k));
                     switch(p, right - SWITCH_W, r.y + (r.h - SWITCH_H) / 2.0, shown, focused);
@@ -1367,12 +1367,21 @@ fn chevron(p: Painter, right: f32, r: Rect, ink: [f32; 4]) -> f32 {
 }
 
 /// A value right-aligned at `right`, at most half the row wide; returns the room it takes.
-fn value(p: Painter, m: &dyn Measure, v: &str, right: f32, y: f32, row_w: f32, ink: [f32; 4]) -> f32 {
+/// A row's value at the right, in at most half the row. One too long for that is cut with "…",
+/// except on the focused row, where it glides back and forth to show all of it, as the titles
+/// do (a long "Update failed: …" was unreadable).
+#[allow(clippy::too_many_arguments)]
+fn value(p: Painter, m: &dyn Measure, v: &str, right: f32, y: f32, row_w: f32, ink: [f32; 4], focused: bool) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
-    let w = ui::text_width(m, v, TEXT, false).min((row_w - 56.0) / 2.0);
-    ui::text_cut(p, m, v, right, y, w, TEXT, ink, ui::ALIGN_RIGHT, false);
+    let full = ui::text_width(m, v, TEXT, false);
+    let w = full.min((row_w - 56.0) / 2.0);
+    if focused && full > w {
+        ui::glide(p, m, v, right - w, y, w, TEXT, ink, false, ui::GLIDE_SETTINGS_VALUE);
+    } else {
+        ui::text_cut(p, m, v, right, y, w, TEXT, ink, ui::ALIGN_RIGHT, false);
+    }
     w
 }
 

@@ -74,8 +74,8 @@ thread_local! {
     static FOCUSED_CAPTION: std::cell::RefCell<Option<(Rect, f32, String, String)>> = const { std::cell::RefCell::new(None) };
     /// Marquee clocks, one per line (card title, card detail, player title, player chapter):
     /// (text it runs for, its clock).
-    static MARQUEE: std::cell::RefCell<[(String, Option<GlideClock>); 4]> = const {
-        std::cell::RefCell::new([(String::new(), None), (String::new(), None), (String::new(), None), (String::new(), None)])
+    static MARQUEE: std::cell::RefCell<[(String, Option<GlideClock>); 5]> = const {
+        std::cell::RefCell::new([(String::new(), None), (String::new(), None), (String::new(), None), (String::new(), None), (String::new(), None)])
     };
 }
 
@@ -167,6 +167,8 @@ pub const GLIDE_CARD_TITLE: usize = 0;
 pub const GLIDE_CARD_DETAIL: usize = 1;
 pub const GLIDE_PLAYER_TITLE: usize = 2;
 pub const GLIDE_PLAYER_CHAPTER: usize = 3;
+/// The focused settings row's value (a long update error, an address).
+pub const GLIDE_SETTINGS_VALUE: usize = 4;
 
 /// `s` on one line of `w` px at (`x`, `y`): as it is when it fits, otherwise gliding back and
 /// forth with soft edges, as the selected video's caption does. `clock` is its own

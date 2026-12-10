@@ -27,9 +27,9 @@ static VIDEO_WINDOWS: AtomicI32 = AtomicI32::new(0);
 static CRASHED_OVER_VIDEO: AtomicBool = AtomicBool::new(false);
 
 /// Search uses the TV's keyboard alone (on the TV, unless it never came up). The simulator keeps
-/// ytnative's keys.
+/// ytnative's keys, and so do the tests on every host (as on Windows, where CI runs them).
 pub fn exclusive() -> bool {
-    cfg!(not(windows)) && may_open() && !MISSING.load(Ordering::SeqCst)
+    cfg!(not(windows)) && !cfg!(test) && may_open() && !MISSING.load(Ordering::SeqCst)
 }
 
 /// The TV's keyboard may be opened now: the setting, and not over a video where it crashed.

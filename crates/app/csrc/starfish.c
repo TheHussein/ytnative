@@ -414,10 +414,11 @@ char sf_feed(const unsigned char *p, unsigned size, long long pts, int esData) {
     char j[160];
     snprintf(j, sizeof j, "{\"bufferAddr\":\"%p\",\"bufferSize\":%u,\"pts\":%lld,\"esData\":%d}",
              (const void *)p, size, pts, esData);
-    unsigned char ret[32];
+    unsigned char ret[32] __attribute__((aligned(8)));  /* the std::string the callee builds */
     memset(ret, 0, sizeof ret);
     L.feed(ret, o, j);
-    char *s = *(char **)ret;             /* std::string _M_p at offset 0 */
+    char *s;
+    memcpy(&s, ret, sizeof s);           /* std::string _M_p at offset 0 */
     static int logged = 0;
     if (logged < 3) { logged++; sf_log("starfish: feed reply=\"%s\"", s ? s : "(null)"); }
     char verdict = !s ? 'e' : strstr(s, "BufferFull") ? 'B' : strstr(s, "Ok") ? 'O' : 'e';

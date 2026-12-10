@@ -495,8 +495,9 @@ impl SabrStream {
     /// ahead of the reported playhead. Call again later (after moving the playhead).
     pub fn poll_segments(&mut self) -> Result<Vec<Segment>> {
         let mut out = Vec::new();
-        if self.reemit_init {
-            self.reemit_init = false;
+        // Taken back on a failed request: the caller drops `out`, init segments included.
+        let reemit = std::mem::take(&mut self.reemit_init);
+        if reemit {
             for t in self.tracks() {
                 if let Some(d) = &t.init_data {
                     out.push(Segment { track: t.fmt.track, itag: t.fmt.itag(), sequence: 0, start_ms: 0, duration_ms: 0, data: d.clone(), is_init: true });
@@ -518,6 +519,7 @@ impl SabrStream {
                 Ok(true) => {
                     redirects += 1;
                     if redirects > 5 {
+                        self.reemit_init |= reemit;
                         bail!("SABR: too many redirects");
                     }
                 }
@@ -528,7 +530,10 @@ impl SabrStream {
                     eprintln!("[sabr] response failed after {} segments: {e:#}", out.len() - before);
                     break;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.reemit_init |= reemit;
+                    return Err(e);
+                }
             }
         }
         if self.tracks().all(TrackState::done) {
@@ -874,6 +879,19 @@ mod tests {
         });
         let e = s.process_part(part::RELOAD_PLAYER_RESPONSE, &w.finish(), &mut rx, &mut Vec::new()).unwrap_err();
         assert!(matches!(e.downcast_ref::<SabrFailure>(), Some(SabrFailure::ReloadPlayerResponse { token: Some(t) }) if t == "tok"));
+    }
+
+    #[test]
+    fn failed_poll_keeps_the_init_segments_for_the_next() {
+        let mut s = stream();
+        let mut body = Vec::new();
+        segment_parts(&mut body, 0, 137, true, 0, 0, b"VINIT");
+        run(&mut s, &body);
+        s.seek(5000);
+        // An unusable URL fails the request before anything is sent.
+        s.cfg.url = "not a url".into();
+        assert!(s.poll_segments().is_err());
+        assert!(s.reemit_init);
     }
 
     #[test]

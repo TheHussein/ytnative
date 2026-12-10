@@ -277,6 +277,8 @@ impl LoungeScreen {
                 }
                 Err(e) => {
                     eprintln!("lounge: posting events failed: {e:#}");
+                    // An expired lounge token must not be reused by the rebind.
+                    self.on_http_error(&e);
                     if let Some(HttpStatus(400 | 404 | 401 | 403 | 410)) = e.downcast_ref::<HttpStatus>() {
                         self.inner.rebind.store(true, Ordering::SeqCst);
                     }

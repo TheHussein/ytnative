@@ -781,7 +781,7 @@ impl MenuScreen {
                 Act::User(UserAction::Rate(st.video_id.clone(), if is_dislike { Rating::None } else { Rating::Dislike })),
             ));
             if !st.channel_id.is_empty() {
-                let subscribed = st.extras.watch.as_ref().and_then(|w| w.subscribed).unwrap_or(false);
+                let subscribed = super::player::subscribed_now(cx);
                 acts.push((
                     tr(if subscribed { "Unsubscribe from {}" } else { "Subscribe to {}" }).replace("{}", &st.author),
                     Act::User(UserAction::Subscribe { channel_id: st.channel_id.clone(), subscribe: !subscribed }),

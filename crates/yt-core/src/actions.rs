@@ -487,7 +487,7 @@ pub fn parse_panel_menu(r: &Value) -> Vec<MenuAction> {
 pub fn tile_video_id(t: &Value) -> Option<String> {
     let t = t.get("tileRenderer").unwrap_or(t);
     let ct = t["contentType"].as_str().unwrap_or("TILE_CONTENT_TYPE_VIDEO");
-    if ct != "TILE_CONTENT_TYPE_VIDEO" && ct != "TILE_CONTENT_TYPE_SHORT" {
+    if !matches!(ct, "TILE_CONTENT_TYPE_VIDEO" | "TILE_CONTENT_TYPE_SHORTS" | "TILE_CONTENT_TYPE_SHORT") {
         return None;
     }
     t["contentId"]

@@ -91,10 +91,10 @@ pub fn av1_decoder() -> bool {
 pub fn detect() -> Option<Caps> {
     let (av1_height, vp9_height) = std::fs::read_to_string(CODEC_FILE).map(|s| decoder_heights(&s)).unwrap_or((0, 0));
     let mut c = Caps { panel_height: 0, hdr: false, av1_height, vp9_height };
-    // Developer-mode apps are usually refused both services ("Not permitted"): then the decoders
-    // decide (below).
+    // Asked over the wide connection: the media name of `shared` may only talk to the media
+    // services. A TV that still refuses both ("Not permitted") leaves it to the decoders (below).
     let mut hdr = None;
-    match crate::ls2::Luna::shared(plx_base::paths::app_id()) {
+    match crate::ls2::Luna::wide(plx_base::paths::app_id()) {
         Ok(luna) => {
             let r = luna.call("luna://com.webos.service.config/getConfigs", r#"{"configNames":["tv.model.supportHDR","tv.hw.panelResolution","tv.hw.bSupport_8K_resolution"]}"#);
             let v: serde_json::Value = serde_json::from_str(&r).unwrap_or_default();

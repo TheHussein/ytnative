@@ -180,7 +180,7 @@ impl Session {
     /// Resolves playable streams (client ring) for a video.
     pub fn resolve(&mut self, video_id: &str) -> Result<crate::streams::Resolved> {
         let bearer = self.bearer()?;
-        crate::streams::resolve(&self.api(), video_id, bearer.as_deref())
+        crate::streams::resolve_as(&self.api(), video_id, bearer.as_deref(), self.page_id.as_deref())
     }
 
     /// Search suggestions (the same endpoint SmartTube uses for the TV keyboard).

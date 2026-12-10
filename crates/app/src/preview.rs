@@ -350,7 +350,9 @@ mod engine {
     static CACHE: Mutex<Cache> = Mutex::new(Cache::new());
     /// The previews' own YouTube session: resolving a preview never holds the player's session
     /// lock while the viewer starts a video.
-    static SESSION: Mutex<Option<yt_core::session::Session>> = Mutex::new(None);
+    /// With the account it was made for: another account (a switch, a sign-in or sign-out) makes
+    /// a new one, as the player's session is reset then.
+    static SESSION: Mutex<Option<(Option<String>, yt_core::session::Session)>> = Mutex::new(None);
 
     /// A starting or playing preview, as its worker and the media events see it.
     #[derive(Default)]
@@ -465,15 +467,28 @@ mod engine {
     /// The manifest for `video_id`, from the cache or resolved now.
     fn manifest(video_id: &str) -> anyhow::Result<String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let account = yt_core::accounts::current().ok().flatten().map(|a| a.id);
+        // Another account: neither its session nor what it resolved serves this one.
+        let other_account = |g: &Option<(Option<String>, yt_core::session::Session)>| g.as_ref().is_some_and(|(made_for, _)| *made_for != account);
+        {
+            let mut g = SESSION.lock().unwrap();
+            if other_account(&g) {
+                *g = None;
+                *CACHE.lock().unwrap() = Cache::new();
+            }
+        }
         if let Some(m) = CACHE.lock().unwrap().get(video_id, now) {
             return m.ok_or_else(|| anyhow::anyhow!("this video has no preview"));
         }
         let resolved = {
             let mut g = SESSION.lock().unwrap();
-            if g.is_none() {
-                *g = Some(yt_core::session::Session::new()?);
+            if other_account(&g) {
+                *g = None;
             }
-            match g.as_mut().unwrap().resolve(video_id) {
+            if g.is_none() {
+                *g = Some((account, yt_core::session::Session::new()?));
+            }
+            match g.as_mut().unwrap().1.resolve(video_id) {
                 Ok(r) => r,
                 Err(e) => {
                     // A refused stream may be the session's: the next preview starts a fresh one.

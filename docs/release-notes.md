@@ -1,3 +1,24 @@
 - Fixed: typing with the Magic Remote on the TV's keyboard, the pointer disappeared after each letter (#49, thanks @tydamn)
 - Fixed: installing an update failed on some TVs (an LG BX) with "Not permitted to send to org.webosbrew.hbchannel.service"
 - New: the accent colour setting shows each colour next to its name
+- Fixed: settings changes could be lost after a restart on webOS 26
+- Fixed: when loading more videos failed, the list went back to the top (and the Library lost its YouTube part)
+- Fixed: stopping or starting a video from the phone did not work while the video's info page was open
+- Fixed: after switching accounts or signing out, the previous account's subscriptions, likes, playlists and Home recommendations stayed
+- Fixed: removing the current account could switch to a password-protected one without its password
+- Fixed: brand accounts could not play their own private or members-only videos
+- Fixed: vertical videos (Shorts) listed wrong qualities, and choosing one did not limit the quality
+- Fixed: the proxy address could not be cleared once set
+- Fixed: linking a second account closed the sign-in screen at once
+- Fixed: with "Confirm seeking with OK", the preview picture and time did not follow the seek
+- Fixed: screen dimming in the player brought the controls straight back, and a Magic Remote click under it hit hidden buttons
+- Fixed: two-line titles in the YouTube player style did not scroll; the playlist and suggestion rows did not animate together
+- Fixed: Player Options showed the wrong subscribe state after subscribing during playback
+- Fixed: the speed colour key showed a speed with nothing playing, and did not remember the speed when "Remember speed" is on
+- Fixed: thumbnails that failed while the TV was offline never loaded again
+- Fixed: after a live stream ended, the app kept asking for new parts of it
+- Fixed: casting a single video after a playlist from the phone still reported the old playlist
+- Fixed: Shorts on the TV's Home tiles were not recognised as videos
+- Changed: Quad9 is no longer offered for DNS over HTTPS (Quad9 retired the service the app used); a saved Quad9 means off
+- Fixed: several rare crashes and hangs: bus connection races, voice search opening duplicate searches, malformed video data, the update text renderer, the cast (DIAL) server, and stuck background jobs
+- Sign-in token files are readable only by the app (when it does not run as root)

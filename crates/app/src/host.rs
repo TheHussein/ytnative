@@ -425,16 +425,19 @@ impl Mounter<YtHost> for Mount {
 }
 
 type Done = (Addr, Work);
+/// A request for a worker thread (`AppRig::spawn`).
+type Job = Box<dyn FnOnce(&Mutex<Option<yt_core::session::Session>>) -> Work + Send>;
 
 /// Results workers post back to the main thread.
 enum Work {
     Toast { msg: String, accounts_changed: bool },
-    ChannelInfo(String, Option<bool>),
-    Playlists(String, Vec<yt_core::actions::PlaylistOption>),
+    /// These three lead with `AppRig::account_epoch` when asked: another account's are dropped.
+    ChannelInfo(u64, String, Option<bool>),
+    Playlists(u64, String, Vec<yt_core::actions::PlaylistOption>),
     /// DeArrow replacements: (video id, title, thumbnail url).
     Branding(Vec<(String, Option<String>, Option<String>)>),
     Comments { video_id: String, page: Option<yt_core::comments::CommentsPage>, append: bool },
-    VideoInfo(String, Result<yt_core::watch::WatchInfo, String>),
+    VideoInfo(u64, String, Result<yt_core::watch::WatchInfo, String>),
     /// `epoch`: `AppRig::feeds_epoch` when asked; a page of an older epoch (asked before the feeds
     /// were cleared: another account or region) is dropped.
     Page { epoch: u64, key: FeedKey, page: yt_core::model::Page, append: bool, failed: Option<String> },
@@ -507,12 +510,19 @@ pub struct AppRig {
     signin_run: u32,
     /// Bumped whenever the feeds are cleared (see `Work::Page`).
     feeds_epoch: u64,
+    /// Bumped whenever the account changes (`account_changed`).
+    account_epoch: u64,
     /// Pages that failed for the network and the screen that asked for each: loaded again when
     /// due (`Feed::retry_due`: the connection came back, or a while went by). The newest few.
     net_failed: Vec<(FeedKey, MachineId)>,
     /// Subscriptions loading on down to the remembered video: (its id, pages loaded for it).
     subs_restore: Option<(String, u32)>,
     next_req: u32,
+    /// Requests whose worker thread the OS refused: asked for again next frame (`drain`), so
+    /// what waits for their answer (a page's `loading`) is not left waiting for good.
+    refused: Vec<(Addr, &'static str, Job)>,
+    /// When `refused` was last tried again (ms).
+    refused_at: u32,
     pub player: Player,
     sb: yt_core::ext::sponsorblock::SkipTracker,
     /// A jump the user may take with OK ("Ask" action): (target ms, label, offered until ms).
@@ -633,9 +643,12 @@ impl AppRig {
             signin_cancel: Default::default(),
             signin_run: 0,
             feeds_epoch: 0,
+            account_epoch: 0,
             net_failed: Vec::new(),
             subs_restore: None,
             next_req: 0,
+            refused: Vec::new(),
+            refused_at: 0,
             player: Player::new(),
             sb: Default::default(),
             sb_offer: None,
@@ -707,8 +720,7 @@ impl AppRig {
 
     /// Re-reads the account list (cheap: one small JSON file).
     pub fn refresh_accounts(&mut self) {
-        let list = yt_core::accounts::list().unwrap_or_default();
-        let current = yt_core::accounts::current().ok().flatten();
+        let (list, current) = yt_core::accounts::list_and_current().unwrap_or_default();
         self.store.accounts = list
             .iter()
             .map(|a| crate::store::AccountRow { id: a.id.clone(), name: a.name.clone(), current: current.as_ref().is_some_and(|c| c.id == a.id) })
@@ -726,6 +738,29 @@ impl AppRig {
         self.library_page = None;
         self.feeds_epoch += 1;
         self.local_feeds();
+    }
+
+    /// Another account (a sign-in, a sign-out, a switch): its lists, and what was kept about the
+    /// last account's channels, ratings, playlists and video pages, go; answers still on their
+    /// way for it are dropped, and the TV's Home cards are made again for this one.
+    fn account_changed(&mut self) {
+        self.clear_feeds();
+        reset_session();
+        self.account_epoch += 1;
+        self.forget_account();
+        self.refresh_accounts();
+        crate::recommended::account_changed(self.now_ms);
+    }
+
+    fn forget_account(&mut self) {
+        let s = &mut self.store;
+        s.subscribed.clear();
+        s.rated.clear();
+        s.bell.clear();
+        s.playlist_options.clear();
+        s.video_info = None;
+        self.subs_restore = None;
+        self.name_refreshed = false;
     }
 
     /// Every playlist on this TV as a ready grid, so a list's page has its cards when it opens
@@ -1169,15 +1204,34 @@ impl AppRig {
 
     fn spawn(&mut self, from: MachineId, name: &'static str, job: impl FnOnce(&Mutex<Option<yt_core::session::Session>>) -> Work + Send + 'static) {
         let addr = self.next_addr(from);
+        self.spawn_at(addr, name, Box::new(job));
+    }
+
+    fn spawn_at(&mut self, addr: Addr, name: &'static str, job: Job) {
+        if let Some(job) = self.start(addr, name, job) {
+            crate::log(&format!("{name}: could not start worker thread; trying again"));
+            self.refused.push((addr, name, job));
+        }
+    }
+
+    /// Runs `job` on a worker thread, its answer going to `addr`; gives it back when the OS
+    /// refuses the thread (asked for again next frame: `refused`).
+    fn start(&self, addr: Addr, name: &'static str, job: Job) -> Option<Job> {
         let (session, done) = (self.session.clone(), self.done.clone());
+        // A refused thread drops its closure: the job is taken back out of this cell.
+        let cell = Arc::new(Mutex::new(Some(job)));
+        let worker = cell.clone();
         let spawned = plx_base::task::spawn(name, move || {
+            let Some(job) = worker.lock().unwrap().take() else { return };
             let r = job(&session);
             done.lock().unwrap().push((addr, r));
             plx_machine::present::wake_from_worker();
         });
-        if spawned.is_none() {
-            crate::log(&format!("{name}: could not start worker thread"));
+        if spawned.is_some() {
+            return None;
         }
+        let job = cell.lock().unwrap().take();
+        job
     }
 
     /// Reads the account's YouTube history for "Continue watching" (what was watched on other
@@ -1206,6 +1260,19 @@ impl AppRig {
     /// Main thread, once per frame: snapshot the player, move finished worker results into the
     /// store, and return the notifications for the screens that asked.
     pub fn drain(&mut self, now_ms: u32) -> Vec<(Addr, YtMsg)> {
+        // Refused jobs: tried again at most once a second, in order, stopping at the first the OS
+        // still refuses (no log line per frame while it keeps refusing).
+        if !self.refused.is_empty() && now_ms.wrapping_sub(self.refused_at) >= 1000 {
+            self.refused_at = now_ms;
+            let mut waiting = std::mem::take(&mut self.refused).into_iter();
+            while let Some((addr, name, job)) = waiting.next() {
+                if let Some(job) = self.start(addr, name, job) {
+                    self.refused.push((addr, name, job));
+                    self.refused.extend(waiting);
+                    break;
+                }
+            }
+        }
         self.retry_net_failed(now_ms);
         self.now_ms = now_ms;
         crate::ui::set_accent(&self.store.settings.accent);
@@ -1512,9 +1579,7 @@ impl AppRig {
                     self.store.toast(msg, now_ms);
                     self.refresh_groups();
                     if accounts_changed {
-                        self.clear_feeds();
-                        reset_session();
-                        self.refresh_accounts();
+                        self.account_changed();
                     }
                     out.push((addr, YtMsg::Acted));
                 }
@@ -1535,9 +1600,10 @@ impl AppRig {
                     c.loading = false;
                     out.push((addr, YtMsg::Comments));
                 }
-                Work::VideoInfo(video_id, result) => {
-                    // Only the page still asked for (another video's info may have been opened since).
-                    if self.store.video_info.as_ref().is_some_and(|(v, _)| *v == video_id) {
+                Work::VideoInfo(epoch, video_id, result) => {
+                    // Only the page still asked for (another video's info may have been opened
+                    // since, or another account signed in).
+                    if epoch == self.account_epoch && self.store.video_info.as_ref().is_some_and(|(v, _)| *v == video_id) {
                         self.store.video_info = Some((video_id, Some(result)));
                     }
                     out.push((addr, YtMsg::VideoInfo));
@@ -1548,17 +1614,19 @@ impl AppRig {
                     }
                     out.push((addr, YtMsg::LiveChat));
                 }
-                Work::ChannelInfo(id, sub) => {
-                    if let Some(s) = sub {
+                Work::ChannelInfo(epoch, id, sub) => {
+                    if let Some(s) = sub.filter(|_| epoch == self.account_epoch) {
                         self.store.subscribed.insert(id, s);
                     }
                     out.push((addr, YtMsg::Acted));
                 }
-                Work::Playlists(v, mut opts) => {
+                Work::Playlists(epoch, v, mut opts) => {
                     // The playlists that hold the video first (in YouTube's order otherwise), as
                     // SmartTube lists them: removing the video is then the first thing in reach.
-                    opts.sort_by_key(|o| !o.contains);
-                    self.store.playlist_options.insert(v, opts);
+                    if epoch == self.account_epoch {
+                        opts.sort_by_key(|o| !o.contains);
+                        self.store.playlist_options.insert(v, opts);
+                    }
                     out.push((addr, YtMsg::Acted));
                 }
                 Work::Branding(list) => {
@@ -1608,9 +1676,7 @@ impl AppRig {
                 }
                 Work::SignIn(run, s) => {
                     if let SignIn::Done(_) = &s {
-                        self.clear_feeds();
-                        reset_session();
-                        self.refresh_accounts();
+                        self.account_changed();
                     }
                     // A cancelled run's late news must not overwrite the current run's screen.
                     if run == self.signin_run {
@@ -1822,7 +1888,7 @@ impl AppRig {
     }
 
     /// A speed chosen by the user: the speed OK toggles to, and remembered per the setting.
-    fn remember_speed(&mut self, r: f32) {
+    pub(crate) fn remember_speed(&mut self, r: f32) {
         let s = &mut self.store.settings;
         if !crate::playback_rules::is_normal(r) {
             s.toggle_speed = r;
@@ -2226,9 +2292,11 @@ fn load_page(session: &Mutex<Option<yt_core::session::Session>>, epoch: u64, key
         }
         page
     });
+    // A further page that failed says so (`append`): the pages already shown stay.
+    let append = continuation.is_some();
     match r {
-        Ok(page) => Work::Page { epoch, key: key.clone(), page, append: continuation.is_some(), failed: None },
-        Err(e) => Work::Page { epoch, key: key.clone(), page: Default::default(), append: false, failed: Some(format!("{e:#}")) },
+        Ok(page) => Work::Page { epoch, key: key.clone(), page, append, failed: None },
+        Err(e) => Work::Page { epoch, key: key.clone(), page: Default::default(), append, failed: Some(format!("{e:#}")) },
     }
 }
 
@@ -2649,21 +2717,21 @@ impl Rig<YtHost> for AppRig {
                     let _ = yt_core::accounts::remove(&cur.id);
                 }
                 let _ = std::fs::remove_file(yt_core::paths::data_file("token.json"));
-                self.clear_feeds();
-                reset_session();
                 self.signin = SignIn::Idle;
-                self.refresh_accounts();
+                self.account_changed();
             }
             YtFx::LoadChannelInfo(id) => {
+                let epoch = self.account_epoch;
                 self.spawn(from, "channel", move |s| {
                     let sub = with_session(s, |s| s.subscribe_info(&id)).ok().flatten().map(|i| i.subscribed);
-                    Work::ChannelInfo(id, sub)
+                    Work::ChannelInfo(epoch, id, sub)
                 });
             }
             YtFx::LoadPlaylists(v) => {
+                let epoch = self.account_epoch;
                 self.spawn(from, "playlists", move |s| {
                     let opts = with_session(s, |s| s.playlists_for(&v)).map_err(|e| crate::log(&format!("playlists: {e:#}"))).unwrap_or_default();
-                    Work::Playlists(v, opts)
+                    Work::Playlists(epoch, v, opts)
                 });
             }
             YtFx::Act(UserAction::CopyToTv { browse_id, title }) => {
@@ -2748,12 +2816,13 @@ impl Rig<YtHost> for AppRig {
                     return;
                 }
                 self.store.video_info = Some((video_id.clone(), None));
+                let epoch = self.account_epoch;
                 self.spawn(from, "video info", move |s| {
                     let r = with_session(s, |s| s.watch(&video_id, None)).map_err(|e| {
                         crate::log(&format!("video info: {e:#}"));
                         format!("{e:#}")
                     });
-                    Work::VideoInfo(video_id, r)
+                    Work::VideoInfo(epoch, video_id, r)
                 });
             }
             YtFx::StartAt { video_id, ms } => self.pending_start = Some((video_id, ms)),
@@ -2805,15 +2874,11 @@ impl Rig<YtHost> for AppRig {
                 // The answer goes to the app itself (`Rig::deliver`), which can open the player:
                 // a screen is not told of worker answers.
                 let addr = Addr { to: MachineId::Cache, req: self.next_addr(from).req };
-                let (session, done) = (self.session.clone(), self.done.clone());
-                let spawned = plx_base::task::spawn("shuffle", move || {
-                    let result = with_session(&session, |s| s.playlist_random_video(&playlist_id, rand)).map_err(|e| format!("{e:#}"));
-                    done.lock().unwrap().push((addr, Work::ShuffleStart { playlist_id, result }));
-                    plx_machine::present::wake_from_worker();
+                let job: Job = Box::new(move |s| {
+                    let result = with_session(s, |s| s.playlist_random_video(&playlist_id, rand)).map_err(|e| format!("{e:#}"));
+                    Work::ShuffleStart { playlist_id, result }
                 });
-                if spawned.is_none() {
-                    crate::log("shuffle: could not start worker thread");
-                }
+                self.spawn_at(addr, "shuffle", job);
             }
             YtFx::ShuffleCancel => self.shuffle_pending = None,
             YtFx::MoreFrom { panel_id, params, channel } => {

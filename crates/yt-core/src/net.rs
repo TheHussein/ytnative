@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 pub struct NetConfig {
     /// `http://host:port`, `https://...`, `socks5://host:port` or `socks5h://...`; empty = direct.
     pub proxy: String,
-    /// DoH provider: "" / "off", "cloudflare", "google", "quad9", or an `https://IP/dns-query` URL.
+    /// DoH provider: "" / "off", "cloudflare", "google", or an `https://IP/dns-query` URL. "quad9"
+    /// is accepted but means the system resolver (Quad9 retired its JSON service).
     pub doh: String,
 }
 
@@ -25,7 +26,7 @@ pub fn configure(cfg: NetConfig) -> Result<()> {
     if !cfg.proxy.is_empty() {
         reqwest::Proxy::all(&cfg.proxy)?;
     }
-    if !cfg.doh.is_empty() && cfg.doh != "off" {
+    if !cfg.doh.is_empty() && cfg.doh != "off" && cfg.doh != "quad9" {
         doh_endpoint(&cfg.doh)?;
     }
     *CONFIG.write().unwrap() = Some(cfg);
@@ -150,15 +151,16 @@ fn doh_endpoint(name: &str) -> Result<String> {
         "" | "off" => bail!("DoH off"),
         "cloudflare" => "https://1.1.1.1/dns-query".into(),
         "google" => "https://8.8.8.8/resolve".into(),
-        "quad9" => "https://9.9.9.9:5053/dns-query".into(),
+        // Quad9 retired its JSON service (port 5053) in May 2025 and serves only RFC 8484 over
+        // HTTP/2, which this client does not speak: the system resolver, rather than a dead
+        // server and a 5 s stall every minute.
+        "quad9" => bail!("Quad9 has no JSON DoH service"),
         u if u.starts_with("https://") => {
             // The endpoint is reached without DNS, so its host must be an IP literal.
-            let rest = u.trim_start_matches("https://");
-            let host = match rest.strip_prefix('[') {
-                Some(v6) => v6.split(']').next().unwrap_or(""),
-                None => rest.split(['/', ':']).next().unwrap_or(""),
-            };
-            if host.parse::<IpAddr>().is_err() {
+            let url = reqwest::Url::parse(u)?;
+            let host = url.host_str().unwrap_or("");
+            let ip = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+            if url.scheme() != "https" || ip.parse::<IpAddr>().is_err() {
                 bail!("DoH URL must use an IP address, not {host}");
             }
             u.into()
@@ -284,6 +286,12 @@ mod tests {
         assert_eq!(doh_endpoint("cloudflare").unwrap(), "https://1.1.1.1/dns-query");
         assert!(doh_endpoint("https://dns.example/dns-query").is_err());
         assert!(doh_endpoint("https://[2606:4700::1111]/dns-query").is_ok());
+        assert!(doh_endpoint("https://https://1.1.1.1/dns-query").is_err());
+        assert!(doh_endpoint("https://1.1.1.1:x@dns.example/dns-query").is_err());
+        assert!(doh_endpoint("https://1.1.1.1:8443/dns-query").is_ok());
+        // A saved "quad9" keeps the proxy and uses the system resolver.
+        assert!(doh_endpoint("quad9").is_err());
+        assert!(configure(NetConfig { proxy: String::new(), doh: "quad9".into() }).is_ok());
         assert!(configure(NetConfig { proxy: "socks5h://127.0.0.1:1080".into(), doh: "off".into() }).is_ok());
         assert!(configure(NetConfig { proxy: "not a url".into(), doh: String::new() }).is_err());
     }

@@ -586,6 +586,7 @@ impl PlayerScreen {
                     if on {
                         self.hud = false;
                         self.osd_sel = None;
+                        fx.push(Fx::CancelTimer(T_HIDE));
                     }
                 } else {
                     // A timeout: arm or disarm it; the dimming starts after that long without a key.
@@ -798,8 +799,24 @@ impl Machine<YtHost> for PlayerScreen {
             ScreenEvent::Input(InputEvent { kind: InputKind::Click { x, y, .. }, .. }) => {
                 let st = cx.views.player;
                 let (x, y) = (*x, *y);
+                // As a key: a dim a key lifts is lifted by the click, which does nothing else.
+                self.last_key_ms = cx.views.now_ms;
+                if self.dimmed {
+                    let s = &cx.views.store.settings;
+                    if ui::key_lifts_dim(s.screen_off_dimming, s.screen_off_timeout_secs) {
+                        self.dimmed = false;
+                        fx.invalidate(plx_machine::present::Provenance::Input);
+                        return Handled::Yes;
+                    }
+                }
                 let yt = yt_style(cx);
-                let hit = if yt {
+                // Only what is drawn is hit: the rows taking the screen hide the buttons and the
+                // bar, SmartTube's compact seek view the buttons.
+                let rows_full = self.sugg_sel.is_some() && (!yt || self.sugg_row(cx).is_some_and(|r| r > 0));
+                let buttons_shown = !rows_full && (yt || !(self.compact && self.osd_sel.is_none()));
+                let hit = if !buttons_shown {
+                    None
+                } else if yt {
                     self.yt_rects.iter().find(|(_, r)| r.contains(x, y)).map(|(i, _)| *i)
                 } else {
                     (0..OSD_N).find(|i| osd_button(*i).contains(x, y))
@@ -815,10 +832,13 @@ impl Machine<YtHost> for PlayerScreen {
                     }
                 }
                 let bar = if yt { self.yt_bar } else { Rect::new(96.0, 900.0, 1728.0, 8.0) };
-                let on_bar = (bar.y - 24.0..=bar.y + 40.0).contains(&y) && (bar.x..=bar.x + bar.w).contains(&x);
+                let on_bar = !rows_full && (bar.y - 24.0..=bar.y + 40.0).contains(&y) && (bar.x..=bar.x + bar.w).contains(&x);
                 if let Some(i) = hit.filter(|_| self.hud) {
                     self.press_osd(i, cx, fx);
-                    self.show_hud(cx, fx);
+                    // Not after the screen dim, which hid them.
+                    if self.hud {
+                        self.show_hud(cx, fx);
+                    }
                 } else if self.hud && on_bar && st.duration_ms > 0 && !st.live {
                     let to = ((x - bar.x) / bar.w).clamp(0.0, 1.0) as f64 * st.duration_ms as f64;
                     fx.push(Fx::App(YtFx::SeekTo(to as u64)));
@@ -957,7 +977,13 @@ impl Machine<YtHost> for PlayerScreen {
                         Key::Down => {
                             self.enter_rows(cx);
                         }
-                        Key::Ok => self.press_osd(sel, cx, fx),
+                        Key::Ok => {
+                            self.press_osd(sel, cx, fx);
+                            // The screen dim hid the controls: they stay hidden.
+                            if !self.hud {
+                                return Handled::Yes;
+                            }
+                        }
                         Key::Back => {
                             self.hud = false;
                             self.osd_sel = None;
@@ -991,7 +1017,13 @@ impl Machine<YtHost> for PlayerScreen {
                             // Below the lower row: the playlist, the suggestions.
                             self.enter_rows(cx);
                         }
-                        Key::Ok => self.press_osd(sel, cx, fx),
+                        Key::Ok => {
+                            self.press_osd(sel, cx, fx);
+                            // The screen dim hid the controls: they stay hidden.
+                            if !self.hud {
+                                return Handled::Yes;
+                            }
+                        }
                         Key::Up if sel < OSD_ROW_B => {
                             // Above the upper row: the controls hide (SmartTube's top edge).
                             self.hud = false;
@@ -1510,7 +1542,7 @@ impl Screen<YtHost> for PlayerScreen {
             if let Some(t) = ending_text(st, s) {
                 ui::text(p, &t, 1824.0, ROW_B_Y + 2.0, 26, ui::DIM, ui::ALIGN_RIGHT, false);
             }
-            let pos = format!("{}  /  {}", ui::fmt_time(st.position_ms), ui::fmt_time(st.duration_ms));
+            let pos = format!("{}  /  {}", ui::fmt_time(self.seek_target.unwrap_or(st.position_ms)), ui::fmt_time(st.duration_ms));
             ui::text(p, &pos, 1824.0, ROW_B_Y + 34.0, 28, ui::WHITE, ui::ALIGN_RIGHT, false);
         }
         if !compact {
@@ -1613,7 +1645,7 @@ impl Screen<YtHost> for PlayerScreen {
             }
         }
         if let Some((bar, frac)) = preview {
-            storyboard_preview(p, st, bar, frac);
+            storyboard_preview(p, st, self.seek_target.unwrap_or(st.position_ms), bar, frac);
         }
         common::toast_at(p, cx, 540.0); // above the title and the controls
     }
@@ -1645,11 +1677,12 @@ pub(crate) fn subscribed_now(cx: &Cx<'_, YtHost>) -> bool {
     pressed.or_else(|| w.and_then(|w| w.subscribed)).unwrap_or(false)
 }
 
-/// The storyboard frame at the playhead, above the seek bar (while seeking).
-fn storyboard_preview(p: plx_ui::Painter, st: &crate::host::PlayerView, bar: Rect, frac: f32) {
+/// The storyboard frame at `at_ms` (the playhead, or the seek waiting for OK), above the seek
+/// bar (while seeking).
+fn storyboard_preview(p: plx_ui::Painter, st: &crate::host::PlayerView, at_ms: u64, bar: Rect, frac: f32) {
     let ex = &st.extras;
     if let Some(level) = yt_core::storyboard::best_level(&ex.levels, 320) {
-        let fr = yt_core::storyboard::frame_at(level, st.position_ms, st.duration_ms);
+        let fr = yt_core::storyboard::frame_at(level, at_ms, st.duration_ms);
         let (tex, tw, th) = plx_ui::tex::resolve_wh_on(1, &fr.sheet_url, 0, 0, false);
         let (pw, ph) = (384.0, 216.0);
         let px = (bar.x + bar.w * frac - pw / 2.0).clamp(bar.x, bar.x + bar.w - pw);
@@ -1662,7 +1695,7 @@ fn storyboard_preview(p: plx_ui::Painter, st: &crate::host::PlayerView, bar: Rec
         } else {
             ui::fill(p, r, 8.0, [0.1, 0.1, 0.12, 1.0]);
         }
-        ui::text(p, &ui::fmt_time(st.position_ms), r.x + r.w / 2.0, r.y + r.h - 44.0, 28, ui::WHITE, ui::ALIGN_CENTER, true);
+        ui::text(p, &ui::fmt_time(at_ms), r.x + r.w / 2.0, r.y + r.h - 44.0, 28, ui::WHITE, ui::ALIGN_CENTER, true);
     }
 }
 
@@ -1709,8 +1742,14 @@ impl PlayerScreen {
         // Title (up to two lines) and channel, views, age under it.
         let mut y = 64.0;
         // The second line holds the rest of a long title, gliding when it does not fit.
-        for line in ui::wrap_lines(m, &st.title, 1300.0, 46, true, 2) {
-            ui::glide(p, m, &line, 96.0, y, 1300.0, 46, ui::WHITE, true, ui::GLIDE_PLAYER_TITLE);
+        // Only that line has the title's glide clock (a first line that fits would let go of it).
+        let lines = ui::wrap_lines(m, &st.title, 1300.0, 46, true, 2);
+        for (i, line) in lines.iter().enumerate() {
+            if i + 1 < lines.len() {
+                ui::text_raw(p, line, 96.0, y, 46, ui::WHITE, ui::ALIGN_LEFT, true);
+            } else {
+                ui::glide(p, m, line, 96.0, y, 1300.0, 46, ui::WHITE, true, ui::GLIDE_PLAYER_TITLE);
+            }
             y += 58.0;
         }
         // Channel, views and age; too long for the room beside the clock: the age goes first,
@@ -1746,7 +1785,9 @@ impl PlayerScreen {
 
         // Time and chapter over the bar, the length at its right end.
         let time_y = 788.0 + dy;
-        let left = ui::fmt_time(st.position_ms);
+        // Where a seek waiting for OK goes, else the playhead.
+        let shown_ms = self.seek_target.unwrap_or(st.position_ms);
+        let left = ui::fmt_time(shown_ms);
         let chapter = w.and_then(|w| yt_core::watch::chapter_at(&w.chapters, st.position_ms).map(|i| format!(" \u{2022} {}", w.chapters[i].title)));
         if st.live {
             let behind = st.live_edge_ms.saturating_sub(st.position_ms);
@@ -1953,7 +1994,7 @@ impl PlayerScreen {
             }
         }
         if let Some((bar, frac)) = preview {
-            storyboard_preview(p, st, bar, frac);
+            storyboard_preview(p, st, self.seek_target.unwrap_or(st.position_ms), bar, frac);
         }
         common::toast_at(p, cx, 560.0 + dy);
     }
@@ -2405,7 +2446,8 @@ fn draw_cards(
             }
             SuggMotion { key: key.clone(), scroll: target, pop, at: now }
         };
-        let st = cell[slot.min(1)].get_or_insert_with(fresh);
+        let last = cell.len() - 1;
+        let st = cell[slot.min(last)].get_or_insert_with(fresh);
         // Another row, or the row comes back after a while: it starts where it rests.
         if st.key != key || now.duration_since(st.at).as_secs_f32() > 0.5 {
             *st = fresh();
@@ -2439,8 +2481,9 @@ fn draw_cards(
         let pop = pops.get(k - first).copied().unwrap_or(0.0);
         let grow = 12.0 * pop;
         let r = Rect::new(x - grow, y - grow, W + 2.0 * grow, H + 2.0 * grow);
-        out.push((k, r));
         let panel = Rect::new(r.x, r.y + r.h + 6.0, r.w, 104.0);
+        // The whole card, its caption too, is what a click hits.
+        out.push((k, Rect::new(r.x, r.y, r.w, panel.y + panel.h - r.y)));
         let bg = mix([1.0, 1.0, 1.0, 0.08], [0.94, 0.94, 0.96, 1.0], pop);
         let ink = with_alpha(mix([1.0, 1.0, 1.0, 0.92], [0.09, 0.09, 0.11, 1.0], pop), alpha);
         let dim = with_alpha(mix(ui::DIM, [0.09, 0.09, 0.11, 0.66], pop), alpha);

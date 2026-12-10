@@ -7,6 +7,42 @@ use std::path::{Path, PathBuf};
 /// Writes `bytes` to `path` via a sibling temp file and a rename, so a crash or power cut never
 /// leaves a half-written file behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write(path, bytes, false)
+}
+
+/// [`write_atomic`] for a file holding sign-in tokens or secrets: readable and writable by the
+/// app's own user only (0600 on Unix), also when it is written over in place. Not when the app
+/// runs as root (a rooted TV): a firmware update that takes root away leaves the app running as
+/// its jail user, which must still read the sign-in root saved.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    write(path, bytes, owner_only())
+}
+
+/// Private files get mode 0600: on Unix, unless the process runs as root (or it cannot tell).
+fn owner_only() -> bool {
+    #[cfg(unix)]
+    {
+        static NOT_ROOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *NOT_ROOT.get_or_init(|| effective_uid().is_some_and(|u| u != 0))
+    }
+    #[cfg(not(unix))]
+    false
+}
+
+/// The effective uid, from `/proc/self/status` ("Uid:	real	effective	saved	fs").
+#[cfg(unix)]
+fn effective_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_effective_uid(&status)
+}
+
+#[cfg(any(unix, test))]
+fn parse_effective_uid(status: &str) -> Option<u32> {
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn write(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -17,7 +53,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = PathBuf::from(tmp);
     let written = (|| -> std::io::Result<()> {
         use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = create(&tmp, private)?;
         f.write_all(bytes)?;
         f.sync_all() // on disk before the rename publishes it (power cuts)
     })();
@@ -26,7 +62,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         // A folder the app may no longer add files to (webOS 26 after a restart, issue #13), but
         // whose file is still the app's own: write over it in place, not atomic but not lost.
         if e.kind() == std::io::ErrorKind::PermissionDenied && path.is_file() {
-            return write_in_place(path, bytes).with_context(|| format!("writing {} (in place)", path.display()));
+            return write_in_place(path, bytes, private).with_context(|| format!("writing {} (in place)", path.display()));
         }
         return Err(e).with_context(|| format!("writing {}", tmp.display()));
     }
@@ -37,9 +73,31 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn create(path: &Path, private: bool) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    o.open(path)
+}
+
+fn write_in_place(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
+    // A file made before it was private: closed to others before the secret goes in. Best
+    // effort: a file system without modes (FAT) refuses it and the write goes on.
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = private;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -47,6 +105,11 @@ fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Serializes `v` as pretty JSON and writes it atomically.
 pub fn save_json<T: Serialize>(path: &Path, v: &T) -> Result<()> {
     write_atomic(path, &serde_json::to_vec_pretty(v)?)
+}
+
+/// [`save_json`] with [`write_private`].
+pub fn save_json_private<T: Serialize>(path: &Path, v: &T) -> Result<()> {
+    write_private(path, &serde_json::to_vec_pretty(v)?)
 }
 
 /// Loads JSON from `path`; a missing or unreadable/corrupt file yields `T::default()`. A file that
@@ -159,6 +222,33 @@ mod tests {
         assert!(v.is_empty());
         assert!(!p.exists());
         assert_eq!(std::fs::read(d.join("x.json.bad")).unwrap(), b"{not json");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn effective_uid_from_proc_status() {
+        assert_eq!(parse_effective_uid("Name:	x
+Uid:	1000	0	0	0
+Gid:	5
+"), Some(0));
+        assert_eq!(parse_effective_uid("Uid:	0	1000	1000	1000
+"), Some(1000));
+        assert_eq!(parse_effective_uid("Name:	x
+"), None);
+    }
+
+    /// Owner-only as a user; as root the default mode (see `write_private`).
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir("fsutil-private");
+        let p = d.join("accounts.json");
+        write_private(&p, b"{}").unwrap();
+        // As root the mode follows the umask, so only the user's case is checked.
+        if owner_only() {
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 

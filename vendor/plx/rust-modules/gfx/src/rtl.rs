@@ -200,7 +200,8 @@ impl Face {
             return None;
         }
         let alpha = if render && out.width > 0 && out.height > 0 && !out.alpha.is_null() {
-            unsafe { std::slice::from_raw_parts(out.alpha, (out.width * out.height) as usize) }.to_vec()
+            let len = (out.width as usize).checked_mul(out.height as usize)?;
+            unsafe { std::slice::from_raw_parts(out.alpha, len) }.to_vec()
         } else {
             Vec::new()
         };

@@ -259,7 +259,7 @@ pub fn stub_symbols() -> Result<()> {
                 continue;
             };
             for s in Elf::parse(&data)?.dynsyms() {
-                if !s.defined || s.hidden || s.bind == 0 {
+                if !s.defined || s.abs || s.hidden || s.bind == 0 {
                     continue;
                 }
                 if let Some(f) = filter {

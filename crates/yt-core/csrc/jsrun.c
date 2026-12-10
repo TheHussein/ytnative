@@ -5,14 +5,24 @@
 #include <time.h>
 #include "quickjs.h"
 
+/* Seconds on a clock that a time change (NTP at boot) does not move, where there is one. */
+static long long now_secs(void) {
+#if defined(__linux__)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        return (long long)ts.tv_sec;
+#endif
+    return (long long)time(NULL);
+}
+
 struct deadline {
-    time_t end;
+    long long end;
 };
 
 static int interrupt(JSContext *ctx, void *opaque) {
     (void)ctx;
     const struct deadline *d = opaque;
-    return d->end != 0 && time(NULL) > d->end;
+    return d->end != 0 && now_secs() > d->end;
 }
 
 /* Copies `s` (len bytes) to a fresh malloc'd, NUL-terminated buffer. */
@@ -53,7 +63,7 @@ int ytjs_eval(const char *code, size_t len, unsigned timeout_secs, size_t mem_li
     if (mem_limit)
         JS_SetMemoryLimit(rt, mem_limit);
     JS_SetMaxStackSize(rt, stack_limit);
-    struct deadline d = { timeout_secs ? time(NULL) + (time_t)timeout_secs : 0 };
+    struct deadline d = { timeout_secs ? now_secs() + (long long)timeout_secs : 0 };
     JS_SetInterruptHandler(rt, interrupt, &d);
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) {
@@ -62,6 +72,8 @@ int ytjs_eval(const char *code, size_t len, unsigned timeout_secs, size_t mem_li
     }
     int rc;
     JSValue v = JS_Eval(ctx, code, len, "<solver>", JS_EVAL_TYPE_GLOBAL);
+    /* Disarmed: once a timeout fired, it must not also break formatting the result or error. */
+    d.end = 0;
     if (JS_IsException(v)) {
         JSValue e = JS_GetException(ctx);
         size_t ml = 0, sl = 0;
@@ -69,7 +81,7 @@ int ytjs_eval(const char *code, size_t len, unsigned timeout_secs, size_t mem_li
         char *stack = NULL;
         if (JS_IsError(e)) {
             JSValue st = JS_GetPropertyStr(ctx, e, "stack");
-            if (!JS_IsUndefined(st))
+            if (!JS_IsUndefined(st) && !JS_IsException(st))
                 stack = value_string(ctx, st, &sl);
             JS_FreeValue(ctx, st);
         }

@@ -20,6 +20,9 @@ pub const READ_AHEAD_NS: i64 = 30_000_000_000;
 /// of up to 54 MB, so 48 MB held barely one of them).
 pub const VIDEO_MAX_BYTES: usize = 80 << 20;
 pub const AUDIO_MAX_BYTES: usize = 6 << 20;
+/// Hard byte ceilings for the SABR lanes: one may pass its cap (not these) while the other is empty.
+const VIDEO_HARD_MAX_BYTES: usize = VIDEO_MAX_BYTES + VIDEO_MAX_BYTES / 2;
+const AUDIO_HARD_MAX_BYTES: usize = 2 * AUDIO_MAX_BYTES;
 /// On a seek, audio starts this much before the target, so it covers the video keyframe at or
 /// before the target (YouTube GOPs are at most ~5 s); the engine drops audio before that keyframe.
 const AUDIO_SEEK_LEAD_NS: i64 = 5_000_000_000;
@@ -42,6 +45,30 @@ struct LaneState {
     track: Option<TrackInfo>,
     /// Highest pushed pts + duration in this generation.
     end_ns: i64,
+}
+
+impl LaneState {
+    /// Under `max_bytes`, and empty or less than [`READ_AHEAD_NS`] ahead of the playhead.
+    fn has_room(&self, ctl: &SourceCtl, max_bytes: usize) -> bool {
+        let ahead = self.end_ns - ctl.playhead_ns.load(Relaxed);
+        self.bytes < max_bytes && (self.q.is_empty() || ahead < READ_AHEAD_NS)
+    }
+}
+
+/// A lane's fill level, for the SABR fetcher that feeds two lanes from one stream.
+#[derive(Clone, Copy)]
+struct Fill {
+    room: bool,
+    empty: bool,
+    under_ceiling: bool,
+}
+
+/// Whether the SABR fetcher may ask for more: both lanes have room, or one ran empty while the
+/// other is full (uneven delivery; waiting would stall playback for good, as the full lane only
+/// drains while both play), as long as the full one is under its hard ceiling.
+fn sabr_may_poll(v: Fill, a: Option<Fill>) -> bool {
+    let Some(a) = a else { return v.room };
+    (v.room && a.room) || (v.empty && a.under_ceiling) || (a.empty && v.under_ceiling)
 }
 
 #[derive(Default)]
@@ -144,12 +171,18 @@ impl Lane {
     /// Fetcher side: true when there is room; otherwise blocks (≤ 200 ms) and returns false.
     fn wait_room(&self, ctl: &SourceCtl, max_bytes: usize) -> bool {
         let s = self.state();
-        let ahead = s.end_ns - ctl.playhead_ns.load(Relaxed);
-        if s.bytes < max_bytes && (s.q.is_empty() || ahead < READ_AHEAD_NS) {
+        if s.has_room(ctl, max_bytes) {
             return true;
         }
-        let _ = self.cv.wait_timeout(s, Duration::from_millis(200)).unwrap();
+        // A poisoned lock is used as it is (see `state`).
+        let _ = self.cv.wait_timeout(s, Duration::from_millis(200));
         false
+    }
+
+    /// Fetcher side, without blocking: how full the lane is.
+    fn fill(&self, ctl: &SourceCtl, max_bytes: usize, hard_max_bytes: usize) -> Fill {
+        let s = self.state();
+        Fill { room: s.has_room(ctl, max_bytes), empty: s.q.is_empty(), under_ceiling: s.bytes < hard_max_bytes }
     }
 
     pub fn wake(&self) {
@@ -451,8 +484,10 @@ pub fn run_sabr(
             let _ = video.wait_room(&ctl, 0);
             continue;
         }
-        let has_audio = itags.1.is_some();
-        if !video.wait_room(&ctl, VIDEO_MAX_BYTES) || (has_audio && !audio.wait_room(&ctl, AUDIO_MAX_BYTES)) {
+        let vf = video.fill(&ctl, VIDEO_MAX_BYTES, VIDEO_HARD_MAX_BYTES);
+        let af = itags.1.is_some().then(|| audio.fill(&ctl, AUDIO_MAX_BYTES, AUDIO_HARD_MAX_BYTES));
+        if !sabr_may_poll(vf, af) {
+            let _ = if !vf.room { video.wait_room(&ctl, VIDEO_MAX_BYTES) } else { audio.wait_room(&ctl, AUDIO_MAX_BYTES) };
             continue;
         }
         s.set_player_time(Some(ctl.playhead_ns.load(Relaxed).max(0) / 1_000_000));
@@ -560,12 +595,19 @@ pub fn run_live(fmt: serde_json::Value, ua: String, lane: Arc<Lane>, ctl: Arc<So
     // Consecutive answers with an HTTP error status other than "not published yet".
     let mut http_failures = 0u32;
     let mut idle_since: Option<std::time::Instant> = None;
+    // The stream was treated as ended for this generation: no more requests until a seek.
+    let mut ended = false;
     while !ctl.stop.load(Relaxed) {
         let (g, t) = ctl.current();
         if g != gen {
             gen = g;
             seq = seq_for(t - lead, head, head_ns);
             trim = Trim { target: Some(t) };
+            ended = false;
+        }
+        if ended {
+            let _ = lane.wait_room(&ctl, 0);
+            continue;
         }
         if !lane.wait_room(&ctl, if kind == Kind::Video { VIDEO_MAX_BYTES } else { AUDIO_MAX_BYTES }) {
             continue;
@@ -611,7 +653,7 @@ pub fn run_live(fmt: serde_json::Value, ua: String, lane: Arc<Lane>, ctl: Arc<So
             if seq > head && since.elapsed() > Duration::from_secs(60) {
                 crate::log(&format!("feed: live itag {itag}: no new segment for 60 s, treating as ended"));
                 lane.finish(gen);
-                let _ = lane.wait_room(&ctl, 0);
+                ended = true;
                 continue;
             }
             if seq + 3 < head && status.as_u16() == 404 {
@@ -662,5 +704,31 @@ pub fn run_live(fmt: serde_json::Value, ua: String, lane: Arc<Lane>, ctl: Arc<So
             }
         }
         seq += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: Fill = Fill { room: false, empty: false, under_ceiling: true };
+    const EMPTY: Fill = Fill { room: true, empty: true, under_ceiling: true };
+    const SOME: Fill = Fill { room: true, empty: false, under_ceiling: true };
+
+    #[test]
+    fn sabr_polls_for_a_starved_lane_under_the_ceiling() {
+        assert!(sabr_may_poll(SOME, Some(SOME)));
+        assert!(sabr_may_poll(SOME, None));
+        assert!(!sabr_may_poll(FULL, None));
+        // One lane full, the other empty: keep polling.
+        assert!(sabr_may_poll(FULL, Some(EMPTY)));
+        assert!(sabr_may_poll(EMPTY, Some(FULL)));
+        // ...but not past the full lane's hard ceiling.
+        let at_ceiling = Fill { under_ceiling: false, ..FULL };
+        assert!(!sabr_may_poll(at_ceiling, Some(EMPTY)));
+        assert!(!sabr_may_poll(EMPTY, Some(at_ceiling)));
+        // Full and not empty: wait.
+        assert!(!sabr_may_poll(FULL, Some(SOME)));
+        assert!(!sabr_may_poll(SOME, Some(FULL)));
     }
 }

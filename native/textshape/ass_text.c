@@ -211,7 +211,8 @@ static int layout(PlxText *text, const char *utf8, size_t len, int rtl, PlxTextR
      * Inter's 0.241, so a face box would make every Arabic label measure taller than its Latin
      * neighbours whether or not a letter descends. The caller keeps its own line box and grows it
      * only by what is actually drawn. */
-    long min_x = 0, max_x = 0, ascent = 0, below = 0;
+    /* 64-bit: long is 32 bits on the TV, where a sum or the area check below could wrap. */
+    int64_t min_x = 0, max_x = 0, ascent = 0, below = 0;
     FT_Pos pen_x = 0, pen_y = 0;
     for (unsigned i = 0; i < count; i++) {
         FT_Pos gx = pen_x + pos[i].x_offset, gy = pen_y + pos[i].y_offset;
@@ -237,22 +238,22 @@ static int layout(PlxText *text, const char *utf8, size_t len, int rtl, PlxTextR
         glyphs[i].bitmap = bitmap;
         glyphs[i].left = floor64(gx) + bitmap->left;
         glyphs[i].top = floor64(gy + 32) + bitmap->top;
-        long right = glyphs[i].left + (long)bitmap->bitmap.width;
+        int64_t right = (int64_t)glyphs[i].left + bitmap->bitmap.width;
         if (glyphs[i].left < min_x)
             min_x = glyphs[i].left;
         if (right > max_x)
             max_x = right;
         if (glyphs[i].top > ascent)
             ascent = glyphs[i].top;
-        if ((long)bitmap->bitmap.rows - glyphs[i].top > below)
-            below = (long)bitmap->bitmap.rows - glyphs[i].top;
+        if ((int64_t)bitmap->bitmap.rows - glyphs[i].top > below)
+            below = (int64_t)bitmap->bitmap.rows - glyphs[i].top;
     }
     hb_buffer_destroy(buf);
     if (ceil64(pen_x) > max_x)
         max_x = ceil64(pen_x);
-    long width = max_x - min_x, height = ascent + below;
-    if (width < 0 || height < 0 || width > INT_MAX || height > INT_MAX ||
-        (unsigned long)width * (unsigned long)height > TEXT_MAX_PIXELS) {
+    int64_t width = max_x - min_x, height = ascent + below;
+    if (width < 0 || height < 0 || width > TEXT_MAX_PIXELS || height > TEXT_MAX_PIXELS ||
+        width * height > TEXT_MAX_PIXELS) {
         release(glyphs, count);
         return -1;
     }
@@ -280,7 +281,7 @@ static int layout(PlxText *text, const char *utf8, size_t len, int rtl, PlxTextR
         const FT_BitmapGlyph g = glyphs[i].bitmap;
         if (!g)
             continue;
-        long x0 = glyphs[i].left - min_x, y0 = ascent - glyphs[i].top;
+        long x0 = (long)(glyphs[i].left - min_x), y0 = (long)(ascent - glyphs[i].top);
         for (unsigned row = 0; row < g->bitmap.rows; row++) {
             long y = y0 + (long)row;
             if (y < 0 || y >= height)

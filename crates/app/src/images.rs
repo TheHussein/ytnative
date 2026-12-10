@@ -54,6 +54,8 @@ struct State {
     done: Vec<PosterReady<PosterKey>>,
     next: u32,
     started: bool,
+    /// `net::online_gen` when the failures in `by_url` were last cleared.
+    failed_gen: u32,
 }
 
 pub struct Thumbs {
@@ -66,6 +68,12 @@ pub static THUMBS: std::sync::LazyLock<Thumbs> = std::sync::LazyLock::new(|| Thu
 impl Thumbs {
     fn request(&self, url: &str) -> (PosterKey, Status, bool) {
         let mut st = self.st.lock().unwrap();
+        // Back online: thumbnails that failed while the network was down are fetched again.
+        let gen = crate::net::online_gen();
+        if st.failed_gen != gen {
+            st.failed_gen = gen;
+            st.by_url.retain(|_, v| v.1 != Status::Failed);
+        }
         if let Some(&(k, s)) = st.by_url.get(url) {
             return (k, s, false);
         }
@@ -100,10 +108,14 @@ impl Thumbs {
                     st = self.cv.wait(st).unwrap();
                 }
             };
+            let gen = crate::net::online_gen();
             let result = fetch(&http, &url);
             let mut st = self.st.lock().unwrap();
             let ok = result.is_ok();
-            if let Some(e) = st.by_url.get_mut(&url) {
+            if !ok && gen != crate::net::online_gen() {
+                // Failed across a return online: forgotten, so the next draw fetches it again.
+                st.by_url.remove(&url);
+            } else if let Some(e) = st.by_url.get_mut(&url) {
                 e.1 = if ok { Status::Ready } else { Status::Failed };
             }
             st.done.push(PosterReady { key, result });

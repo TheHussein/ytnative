@@ -71,7 +71,7 @@ impl DriveConfig {
 
     pub fn save(&self) -> Result<()> {
         let path = self.path.clone().unwrap_or_else(|| crate::paths::data_file(FILE_NAME));
-        crate::fsutil::save_json(&path, self)
+        crate::fsutil::save_json_private(&path, self)
     }
 
     /// Client id/secret have been provided.

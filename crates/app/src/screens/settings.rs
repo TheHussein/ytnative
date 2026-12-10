@@ -547,10 +547,11 @@ fn items(page: SettingsPage, s: &Settings) -> Vec<Item> {
             Opt("DNS over HTTPS (after restart)", |s| match s.doh.as_str() {
                 "cloudflare" => "Cloudflare".into(),
                 "google" => "Google".into(),
-                "quad9" => "Quad9".into(),
+                // Quad9 is no longer offered: a saved choice means off.
+                "quad9" => "off".into(),
                 o => o.into(),
             }, |s, d| {
-                const D: &[&str] = &["off", "cloudflare", "google", "quad9"];
+                const D: &[&str] = &["off", "cloudflare", "google"];
                 let i = D.iter().position(|x| *x == s.doh).unwrap_or(0) as i32;
                 s.doh = D[((i + d).rem_euclid(D.len() as i32)) as usize].into();
             }),

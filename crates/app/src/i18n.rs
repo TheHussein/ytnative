@@ -40,7 +40,7 @@ static CURRENT: AtomicPtr<Map> = AtomicPtr::new(std::ptr::null_mut());
 pub fn set_language(pref: &str, system: &str) {
     let code = if pref == "system" { table_code(system) } else { pref };
     let map = tables().get(code).map_or(std::ptr::null_mut(), |m| m as *const Map as *mut Map);
-    CURRENT.store(map, Ordering::Relaxed);
+    CURRENT.store(map, Ordering::Release);
 }
 
 /// The interface language setting's values in the order the picker shows them: "system" (the
@@ -97,7 +97,7 @@ pub fn youtube_hl(code: &str) -> &str {
 
 /// The interface language's code ("en" when English or untranslated).
 pub fn current() -> &'static str {
-    let p = CURRENT.load(Ordering::Relaxed);
+    let p = CURRENT.load(Ordering::Acquire);
     if p.is_null() {
         return "en";
     }
@@ -251,7 +251,7 @@ pub fn tr_parts(s: &str) -> String {
 
 /// The translation of `s`, or `s` itself.
 pub fn tr(s: &str) -> &str {
-    let p = CURRENT.load(Ordering::Relaxed);
+    let p = CURRENT.load(Ordering::Acquire);
     if p.is_null() {
         return s;
     }

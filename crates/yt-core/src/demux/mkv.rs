@@ -445,7 +445,7 @@ impl MkvDemuxer {
             };
             let size = match next {
                 Some(&(_, np)) => np.saturating_sub(p),
-                None => self.segment_end.map(|e| e.saturating_sub(base + p)).unwrap_or(0),
+                None => self.segment_end.map(|e| e.saturating_sub(base.saturating_add(p))).unwrap_or(0),
             };
             out.push(SegmentRef { start_ns, duration_ns: end_ns.saturating_sub(start_ns), offset: base.saturating_add(p), size });
         }
@@ -478,7 +478,7 @@ impl MkvDemuxer {
         let n = frames.len() as i64;
         let each = if n > 1 { if def_dur > 0 { def_dur } else { dur / n } } else { dur };
         for (i, f) in frames.into_iter().enumerate() {
-            let p = pts + each * i as i64;
+            let p = pts.saturating_add(each.saturating_mul(i as i64));
             self.out.push_back(AccessUnit {
                 track,
                 kind,
@@ -504,7 +504,7 @@ fn unlace(p: &[u8], lacing: u8) -> Option<Vec<&[u8]>> {
                 loop {
                     let x = *p.get(at)?;
                     at += 1;
-                    s += x as usize;
+                    s = s.checked_add(x as usize)?;
                     if x != 255 {
                         break;
                     }
@@ -519,28 +519,28 @@ fn unlace(p: &[u8], lacing: u8) -> Option<Vec<&[u8]>> {
             }
             sizes = vec![rest / count; count - 1];
         }
-        3 => {
+        // A lace of one frame codes no sizes (only the first n - 1 are coded).
+        3 if count > 1 => {
             let (first, l) = read_vint(&p[at..])?;
             at += l;
+            // Vint values are below 2^56: they fit an i64, not always a 32-bit usize.
             let mut prev = first? as i64;
-            sizes.push(prev as usize);
+            sizes.push(usize::try_from(prev).ok()?);
             for _ in 1..count - 1 {
                 let (v, l) = read_vint(&p[at..])?;
                 let raw = v? as i64;
                 at += l;
                 // Signed vint: subtract the bias (2^(7l-1) - 1).
                 let bias = (1i64 << (7 * l - 1)) - 1;
-                prev += raw - bias;
-                if prev < 0 {
-                    return None;
-                }
-                sizes.push(prev as usize);
+                prev = prev.checked_add(raw - bias)?;
+                sizes.push(usize::try_from(prev).ok()?);
             }
         }
+        3 => {}
         _ => return None,
     }
-    let used: usize = sizes.iter().sum();
-    let last = p.len().checked_sub(at + used)?;
+    let used = sizes.iter().try_fold(0usize, |a, &s| a.checked_add(s))?;
+    let last = p.len().checked_sub(at.checked_add(used)?)?;
     sizes.push(last);
     let mut out = Vec::with_capacity(count);
     for s in sizes {
@@ -574,5 +574,29 @@ impl Demuxer for MkvDemuxer {
     }
     fn duration_ns(&self) -> Option<i64> {
         self.duration_ns
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ebml_lacing() {
+        // Three frames: sizes 2, 2 + 1 (signed vint 0xc0 = +1), and the rest.
+        let p = [2, 0x82, 0xc0, 1, 1, 2, 2, 2, 3];
+        assert_eq!(unlace(&p, 3).unwrap(), vec![&[1, 1][..], &[2, 2, 2], &[3]]);
+        // One frame: no sizes coded, the whole rest is the frame.
+        let p = [0, 0x82, 5];
+        assert_eq!(unlace(&p, 3).unwrap(), vec![&[0x82, 5][..]]);
+        // A negative size, and a first size far past the block: dropped, not a panic.
+        assert!(unlace(&[2, 0x81, 0xba, 1, 1, 1], 3).is_none());
+        assert!(unlace(&[1, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 1], 3).is_none());
+    }
+
+    #[test]
+    fn xiph_lacing_beyond_the_block_is_dropped() {
+        assert_eq!(unlace(&[1, 2, 7, 7, 8], 1).unwrap(), vec![&[7, 7][..], &[8]]);
+        assert!(unlace(&[1, 255, 255, 3, 1], 1).is_none());
     }
 }

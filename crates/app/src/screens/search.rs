@@ -286,11 +286,7 @@ impl SearchScreen {
             fx.push(Fx::Nav(NavOp::Pop));
             return;
         }
-        let title = self.query.trim().to_string();
-        if title.is_empty() {
-            fx.push(Fx::App(YtFx::Toast("Type a name first".into())));
-            return;
-        }
+        // Before the blank-name check: an empty proxy clears it.
         if let NamePurpose::Proxy(_) = purpose {
             let p = self.query.trim().to_string();
             if let Some(why) = proxy_problem(&p) {
@@ -300,6 +296,11 @@ impl SearchScreen {
             fx.push(Fx::App(YtFx::EditSettings(Box::new(move |s| s.proxy_url = p))));
             fx.push(Fx::App(YtFx::Toast("Saved: applies after a restart".into())));
             fx.push(Fx::Nav(NavOp::Pop));
+            return;
+        }
+        let title = self.query.trim().to_string();
+        if title.is_empty() {
+            fx.push(Fx::App(YtFx::Toast("Type a name first".into())));
             return;
         }
         let op = match purpose {

@@ -152,8 +152,17 @@ pub fn read_bundle(path: &Path) -> Result<Bundle> {
 /// Writes a bundle of the current data to `path` (atomically). Returns the bundle written.
 pub fn export_to(path: &Path, opts: BackupOptions) -> Result<Bundle> {
     let b = create_bundle(opts)?;
-    crate::fsutil::write_atomic(path, &to_bytes(&b)?)?;
+    write_bundle(path, &b)?;
     Ok(b)
+}
+
+/// A bundle with sign-in tokens is written like the accounts file itself: owner-only.
+fn write_bundle(path: &Path, b: &Bundle) -> Result<()> {
+    if b.contains_sign_in_tokens {
+        crate::fsutil::write_private(path, &to_bytes(b)?)
+    } else {
+        crate::fsutil::write_atomic(path, &to_bytes(b)?)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -175,8 +184,13 @@ pub fn restore_into(data_dir: &Path, b: &Bundle, opts: RestoreOptions) -> Result
         }
         // accounts.json is written under the accounts lock, so a token refresh saving at the same
         // moment cannot write the old accounts back over the restored ones.
-        let _accounts = (name == ACCOUNTS_FILE).then(crate::accounts::lock);
-        crate::fsutil::write_atomic(&data_dir.join(name), &serde_json::to_vec_pretty(v)?)?;
+        let accounts = (name == ACCOUNTS_FILE).then(crate::accounts::lock);
+        let bytes = serde_json::to_vec_pretty(v)?;
+        if accounts.is_some() {
+            crate::fsutil::write_private(&data_dir.join(name), &bytes)?;
+        } else {
+            crate::fsutil::write_atomic(&data_dir.join(name), &bytes)?;
+        }
         r.restored.push(name.clone());
     }
     crate::bell_channels::reload();
@@ -245,7 +259,7 @@ pub fn auto_backup_from(data_dir: &Path, dir: &Path, keep: usize, opts: BackupOp
         path = dir.join(format!("{NAME_PREFIX}{}-{n}.json", crate::fsutil::stamp(b.created_at)));
         n += 1;
     }
-    crate::fsutil::write_atomic(&path, &to_bytes(&b)?)?;
+    write_bundle(&path, &b)?;
     // The new file is never deleted, even when it sorts as the oldest (a TV clock that is wrong
     // before the network time arrives): it is the only copy of the current data.
     let others = list_backups(dir).into_iter().filter(|o| o.path != path);

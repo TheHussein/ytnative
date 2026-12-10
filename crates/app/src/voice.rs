@@ -12,10 +12,13 @@
 //! Seen on the C3 (webOS 23) 2026-11-22; the same route as FreeMyTV (joaowatanabe/webos-tv-enhancer).
 
 use crate::ls2::Luna;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 const VC: &str = "luna://com.webos.service.voiceconductor";
+
+/// The latest voice session (mic press).
+static SESSION: AtomicUsize = AtomicUsize::new(0);
 
 pub fn start() {
     plx_base::task::spawn("voice", || {
@@ -42,8 +45,13 @@ fn on_interactor(app: &'static Luna, wide: &'static Luna, msg: &str) {
         return crate::log(&format!("voice: {}", msg.chars().take(200).collect::<String>()));
     }
     // The session's events first, so the result is not missed; then the answer that lets it run.
+    // Earlier sessions' subscriptions are never cancelled: only the latest press acts.
+    let session = SESSION.fetch_add(1, Ordering::SeqCst) + 1;
     let done = Arc::new(AtomicBool::new(false));
     let subscribed = wide.subscribe(&format!("{VC}/getUtteranceEvents"), r#"{"subscribe":true}"#, move |m| {
+        if SESSION.load(Ordering::SeqCst) != session {
+            return;
+        }
         // Dozens of voice-level events per session: only the result and an error matter.
         if !(m.contains("\"sttResult\"") || m.contains("\"error\"")) {
             return;

@@ -548,7 +548,7 @@ pub struct Settings {
     pub color_keys: [String; 4],
     /// Proxy for app traffic (http://, socks5://, socks5h://); empty = direct. Applies on restart.
     pub proxy_url: String,
-    /// DNS-over-HTTPS: "off", "cloudflare", "google", "quad9". Applies on restart.
+    /// DNS-over-HTTPS: "off", "cloudflare", "google" ("quad9", no longer offered, means off). Applies on restart.
     pub doh: String,
     /// Answer DIAL discovery so the TV is in the phone's cast menu.
     pub dial_enabled: bool,
@@ -831,11 +831,9 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let tmp = Self::path().with_extension("json.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(&tmp, Self::path());
-            }
+        // write_atomic writes over the file in place where the folder takes no new files (issue #13).
+        if let Err(e) = yt_core::fsutil::save_json(&Self::path(), self) {
+            crate::log(&format!("settings: {e:#}"));
         }
     }
 }

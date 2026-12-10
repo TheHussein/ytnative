@@ -42,7 +42,11 @@ pub fn release() -> bool {
 /// fork writes more than upstream headers declare.
 pub fn grab(win: *mut c_void) {
     release();
-    let mut info = [0u8; 512];
+    // Aligned like the C struct SDL writes into (ints and pointers), not like a byte array.
+    #[repr(C, align(8))]
+    struct WmInfo([u8; 512]);
+    let mut wm = WmInfo([0; 512]);
+    let info = &mut wm.0;
     unsafe {
         sdl::SDL_GetVersion(info.as_mut_ptr());
         let ok = sdl::SDL_GetWindowWMInfo(win, info.as_mut_ptr() as *mut c_void);

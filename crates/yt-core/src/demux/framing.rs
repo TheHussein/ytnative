@@ -137,13 +137,19 @@ pub fn h264_has_idr(data: &[u8], nal_len: usize) -> bool {
 
 pub fn split_length_prefixed(mut b: &[u8], len: usize) -> Vec<&[u8]> {
     let mut out = Vec::new();
+    // A zero-byte prefix would never advance; a wider one than usize cannot be summed.
+    if len == 0 || len > std::mem::size_of::<usize>() {
+        return out;
+    }
     while b.len() >= len {
         let n = b[..len].iter().fold(0usize, |a, &x| (a << 8) | x as usize);
-        let Some(nal) = b.get(len..len + n) else { break };
+        // Checked: a 4-byte length near u32::MAX wraps a 32-bit usize.
+        let Some(end) = len.checked_add(n) else { break };
+        let Some(nal) = b.get(len..end) else { break };
         if n > 0 {
             out.push(nal);
         }
-        b = &b[len + n..];
+        b = &b[end..];
     }
     out
 }
@@ -296,13 +302,14 @@ pub fn vp9_split_superframe(b: &[u8]) -> Vec<&[u8]> {
                 sizes.push(s);
             }
             let mut out = Vec::with_capacity(frames);
-            let mut at = 0;
+            let mut at = 0usize;
             for s in sizes {
-                if at + s > b.len() - index_len {
+                // Checked: 4-byte sizes can wrap a 32-bit usize past the bounds check.
+                let Some(end) = at.checked_add(s).filter(|&e| e <= b.len() - index_len) else {
                     return vec![b];
-                }
-                out.push(&b[at..at + s]);
-                at += s;
+                };
+                out.push(&b[at..end]);
+                at = end;
             }
             return out;
         }
@@ -454,4 +461,34 @@ pub fn opus_head_from_dops(d: &[u8]) -> Option<Vec<u8>> {
         h.extend_from_slice(r.bytes(ch as usize)?);
     }
     Some(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vp9_superframe_with_oversized_frame_sizes_stays_whole() {
+        // Two frames with 4-byte sizes: 1 and 0xffff_ffff (wraps `at + s` on a 32-bit usize).
+        let marker = 0xc0 | (3 << 3) | 1;
+        let mut b = vec![0x82, 0x49, 0x83];
+        b.push(marker);
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&u32::MAX.to_le_bytes());
+        b.push(marker);
+        assert_eq!(vp9_split_superframe(&b), vec![&b[..]]);
+    }
+
+    #[test]
+    fn length_prefixed_split_rejects_bad_prefixes() {
+        assert_eq!(split_length_prefixed(&[0, 0, 0, 1, 0x65], 4), vec![&[0x65][..]]);
+        // A zero-width prefix used to loop forever.
+        assert!(split_length_prefixed(&[1, 2, 3], 0).is_empty());
+        // A length that overflows `len + n` (on 32-bit with 4-byte prefixes; here with a full-width one).
+        let w = std::mem::size_of::<usize>();
+        let mut b = vec![0xff; w];
+        b.push(0x65);
+        assert!(split_length_prefixed(&b, w).is_empty());
+        assert!(split_length_prefixed(&b, w + 1).is_empty());
+    }
 }

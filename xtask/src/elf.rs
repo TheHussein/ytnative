@@ -63,6 +63,8 @@ pub struct DynSym {
     /// `foo@VER` (hidden, non-default) as opposed to `foo@@VER`.
     pub hidden: bool,
     pub defined: bool,
+    /// Defined with an absolute value (`SHN_ABS`, e.g. a version name): not a real export.
+    pub abs: bool,
     pub bind: u8,
     pub kind: u8,
     pub size: u32,
@@ -221,7 +223,8 @@ impl<'a> Elf<'a> {
                 version,
                 version_file,
                 hidden,
-                defined: defined && shndx != SHN_ABS,
+                defined,
+                abs: shndx == SHN_ABS,
                 bind: info >> 4,
                 kind: info & 0xf,
                 size: u32le(d, o + 8),
@@ -310,7 +313,7 @@ pub struct Exports(pub HashMap<String, Vec<(Option<String>, bool)>>);
 
 impl Exports {
     pub fn add_lib(&mut self, b: &[u8]) -> Result<()> {
-        for s in Elf::parse(b)?.dynsyms().into_iter().filter(|s| s.defined) {
+        for s in Elf::parse(b)?.dynsyms().into_iter().filter(|s| s.defined && !s.abs) {
             self.0.entry(s.name).or_default().push((s.version, s.hidden));
         }
         Ok(())

@@ -138,16 +138,17 @@ fn start_server(cfg: DialConfig, dial: bool, on_launch: impl Fn(LaunchRequest) +
                             continue;
                         }
                         let (state, on_launch) = (state.clone(), on_launch.clone());
-                        let spawned = std::thread::Builder::new().name("dial-client".into()).stack_size(128 << 10).spawn(move || {
+                        // Frees the slot after the request, also on a panic or when the spawn
+                        // fails (the closure is dropped). Not held through `on_launch`: that can
+                        // wait on the lounge's HTTP for long.
+                        let slot = ClientSlot;
+                        let _ = std::thread::Builder::new().name("dial-client".into()).stack_size(128 << 10).spawn(move || {
                             let launch = handle_client(stream, &state);
-                            CLIENTS.fetch_sub(1, Ordering::SeqCst);
+                            drop(slot);
                             if let Some(launch) = launch {
                                 on_launch(launch);
                             }
                         });
-                        if spawned.is_err() {
-                            CLIENTS.fetch_sub(1, Ordering::SeqCst);
-                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(100)),
                     Err(e) => {
@@ -224,6 +225,15 @@ struct Response {
 static CLIENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const MAX_CLIENTS: usize = 8;
 
+/// One taken [`CLIENTS`] slot, given back on drop.
+struct ClientSlot;
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        CLIENTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// A reader that gives up once `until` has passed (a client trickling a byte at a time must not
 /// hold a thread for minutes).
 struct Deadline<'a> {
@@ -245,6 +255,8 @@ impl Read for Deadline<'_> {
 /// Reads one request, answers it, returns the launch request if it was one.
 fn handle_client(mut stream: TcpStream, state: &Shared) -> Option<LaunchRequest> {
     let _ = stream.set_nonblocking(false);
+    // A client that stops reading must not hold its slot forever.
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let base = format!("http://{}:{}", stream.local_addr().ok()?.ip(), state.http_port);
     let (method, path, body) = read_request(&mut Deadline { s: &mut stream, until: std::time::Instant::now() + Duration::from_secs(5) })?;
     let (resp, launch) = route(&method, &path, &body, &base, state);

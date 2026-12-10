@@ -49,8 +49,9 @@ impl Remote {
             self.buf.push_str(&String::from_utf8_lossy(&chunk[..n as usize]));
         }
         let mut out = Vec::new();
-        if let Some(i) = self.buf.rfind(|c: char| c.is_whitespace()) {
-            let complete: String = self.buf.drain(..=i).collect();
+        // The end of the last whitespace character, which may be wider than one byte.
+        if let Some((i, c)) = self.buf.char_indices().rfind(|(_, c)| c.is_whitespace()) {
+            let complete: String = self.buf.drain(..i + c.len_utf8()).collect();
             self.queue.extend(complete.split_whitespace().map(String::from));
         }
         while now.ms >= self.next_ms {

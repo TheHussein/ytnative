@@ -86,6 +86,11 @@ pub fn last_failure() -> String {
 }
 
 pub fn resolve(api: &Api, video_id: &str, bearer: Option<&str>) -> Result<Resolved> {
+    resolve_as(api, video_id, bearer, None)
+}
+
+/// [`resolve`] for a brand account: its page id goes along with every signed-in request.
+pub fn resolve_as(api: &Api, video_id: &str, bearer: Option<&str>, page_id: Option<&str>) -> Result<Resolved> {
     let mut errors = Vec::new();
     // YouTube's own reasons for refusing (members only, private, removed...): when every client
     // gives the same one, that is the whole story and what the viewer is told.
@@ -94,7 +99,7 @@ pub fn resolve(api: &Api, video_id: &str, bearer: Option<&str>) -> Result<Resolv
     // case no later client does better (engine B still plays VP9/AV1).
     let mut partial: Option<Resolved> = None;
     for profile in crate::clients::active(api.http).ring_profiles() {
-        if let Some(r) = attempt(api, profile, video_id, bearer, &mut errors, &mut refusals, &mut partial) {
+        if let Some(r) = attempt(api, profile, video_id, bearer, page_id, &mut errors, &mut refusals, &mut partial) {
             return Ok(r);
         }
     }
@@ -106,7 +111,7 @@ pub fn resolve(api: &Api, video_id: &str, bearer: Option<&str>) -> Result<Resolv
         let profiles = crate::clients::active(api.http);
         if let Some(kids) = profiles.get("android_kids").or_else(|| crate::clients::builtin().get("android_kids")) {
             let (mut kids_errors, mut kids_refusals) = (Vec::new(), Vec::new());
-            if let Some(r) = attempt(api, kids, video_id, None, &mut kids_errors, &mut kids_refusals, &mut partial) {
+            if let Some(r) = attempt(api, kids, video_id, None, None, &mut kids_errors, &mut kids_refusals, &mut partial) {
                 return Ok(r);
             }
             eprintln!("[streams] {video_id}: YouTube Kids client: {}", kids_errors.join("; "));
@@ -119,7 +124,7 @@ pub fn resolve(api: &Api, video_id: &str, bearer: Option<&str>) -> Result<Resolv
     // (private videos, members only), once the URLs' challenges are solved.
     let mut signed = "not tried (signed out)".to_string();
     if let Some(bearer) = bearer {
-        match signed_in(api, video_id, bearer) {
+        match signed_in_as(api, video_id, bearer, page_id) {
             Ok(Ok(mut r)) => {
                 r.age_restricted = refusals.iter().any(|reason| is_age_refusal(reason));
                 return Ok(r);
@@ -146,17 +151,19 @@ pub fn resolve(api: &Api, video_id: &str, bearer: Option<&str>) -> Result<Resolv
 /// One client's answer: the stream when it plays here; otherwise its error (and YouTube's reason
 /// for refusing, if it gave one) is recorded, and direct URLs the TV's DASH player can't take (no
 /// H.264 + AAC with ranges) are kept in `partial` in case no later client does better.
+#[allow(clippy::too_many_arguments)]
 fn attempt(
     api: &Api,
     profile: &'static crate::clients::ClientProfile,
     video_id: &str,
     bearer: Option<&str>,
+    page_id: Option<&str>,
     errors: &mut Vec<String>,
     refusals: &mut Vec<String>,
     partial: &mut Option<Resolved>,
 ) -> Option<Resolved> {
     let client = Client::Profile(profile);
-    match api.player(client, video_id, if profile.send_auth { bearer } else { None }) {
+    match api.player_as(client, video_id, if profile.send_auth { bearer } else { None }, None, page_id) {
         Ok(pr) => {
             let status = pr["playabilityStatus"]["status"].as_str().unwrap_or("?").to_string();
             if status != "OK" {
@@ -186,6 +193,11 @@ fn attempt(
 /// challenges, solved by `crate::jsc`. `Ok(Err(reason))` when YouTube refuses the video to this
 /// account too; `Err` when the route itself failed (no player script, solver error...).
 pub fn signed_in(api: &Api, video_id: &str, bearer: &str) -> Result<std::result::Result<Resolved, String>> {
+    signed_in_as(api, video_id, bearer, None)
+}
+
+/// [`signed_in`] for a brand account (`page_id`, sent as `X-Goog-PageId`).
+pub fn signed_in_as(api: &Api, video_id: &str, bearer: &str, page_id: Option<&str>) -> Result<std::result::Result<Resolved, String>> {
     let profile = crate::clients::active(api.http)
         .get("tv_signed_in")
         .or_else(|| crate::clients::builtin().get("tv_signed_in"))
@@ -193,7 +205,7 @@ pub fn signed_in(api: &Api, video_id: &str, bearer: &str) -> Result<std::result:
     let url = api.cfg.player_url.as_deref().context("no player script URL on youtube.com/tv")?;
     let player = crate::jsc::Player::load(api.http, url)?;
     let client = Client::Profile(profile);
-    let mut pr = api.player_with(client, video_id, Some(bearer), player.signature_timestamp)?;
+    let mut pr = api.player_as(client, video_id, Some(bearer), player.signature_timestamp, page_id)?;
     let status = pr["playabilityStatus"]["status"].as_str().unwrap_or("?").to_string();
     if status != "OK" {
         let reason = pr["playabilityStatus"]["reason"].as_str().unwrap_or("").to_string();
@@ -214,7 +226,8 @@ pub fn signed_in(api: &Api, video_id: &str, bearer: &str) -> Result<std::result:
     wait_until_served(api.http, &r)?;
     // This client's videoDetails has no title or author: the watch page has them.
     if r.title.is_empty() {
-        match api.call(Client::Tv, "next", serde_json::json!({ "videoId": video_id }), Some(bearer)) {
+        let headers: Vec<(&str, &str)> = page_id.map(|p| ("X-Goog-PageId", p)).into_iter().collect();
+        match api.call_with(Client::Tv, "next", serde_json::json!({ "videoId": video_id }), Some(bearer), &headers) {
             Ok(next) => {
                 let w = crate::watch::parse_watch(&next);
                 r.title = w.title;
@@ -241,7 +254,7 @@ pub fn is_age_refusal(reason: &str) -> bool {
 /// fetch inside that window and fail, so one URL is probed until the media server serves it; a
 /// URL still refused after that means the challenges were not solved right.
 fn wait_until_served(http: &reqwest::blocking::Client, r: &Resolved) -> Result<()> {
-    let Some(url) = r.adaptive.iter().find(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/"))).or(r.adaptive.first()).and_then(|f| f["url"].as_str()) else {
+    let Some(url) = probe_url(r) else {
         return Ok(()); // HLS / live: nothing to probe
     };
     let t0 = std::time::Instant::now();
@@ -263,6 +276,14 @@ fn wait_until_served(http: &reqwest::blocking::Client, r: &Resolved) -> Result<(
             _ => std::thread::sleep(std::time::Duration::from_millis(400)),
         }
     }
+}
+
+/// The URL [`wait_until_served`] probes: an audio stream's, else any stream's. Only formats that
+/// have one: a format whose challenge was not solved stays in the list without its URL.
+fn probe_url(r: &Resolved) -> Option<&str> {
+    let audio = |f: &&Value| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/"));
+    let with_url = || r.adaptive.iter().filter(|f| f["url"].is_string());
+    with_url().find(audio).or_else(|| with_url().next()).and_then(|f| f["url"].as_str())
 }
 
 /// The one reason every client refused with (`tried` clients in all), if they all agree. Only the
@@ -401,7 +422,12 @@ impl Resolved {
             if !f["mimeType"].as_str().is_some_and(|m| m.starts_with("video/")) {
                 continue;
             }
-            let Some(h) = f["height"].as_u64().map(|h| h as u32).filter(|h| *h > 0) else { continue };
+            // The rung (the shorter side), as the stream pickers count it: a vertical 1080p video
+            // (1080x1920) is 1080p, not 1920p.
+            let h = crate::mpd::rung(f) as u32;
+            if h == 0 {
+                continue;
+            }
             let fps = f["fps"].as_u64().unwrap_or(30) as u32;
             match out.iter_mut().find(|q| q.0 == h) {
                 Some(q) => q.1 = q.1.max(fps),
@@ -531,6 +557,35 @@ vp9
         assert_eq!(super::hls_lowest_height(m), Some(720));
         assert_eq!(super::hls_lowest_height("#EXTM3U
 "), None);
+    }
+}
+
+#[cfg(test)]
+mod resolved_tests {
+    use super::{build, probe_url};
+    use crate::innertube::Client;
+    use serde_json::json;
+
+    #[test]
+    fn vertical_video_qualities_are_rungs() {
+        let f = |w: u64, h: u64, fps: u64| json!({ "mimeType": "video/mp4; codecs=\"avc1\"", "width": w, "height": h, "fps": fps });
+        let pr = json!({ "streamingData": { "adaptiveFormats": [f(1080, 1920, 30), f(720, 1280, 60), f(1920, 1080, 30), f(480, 854, 30)] } });
+        let r = build(Client::Tv, "x", pr);
+        assert_eq!(r.video_qualities(), [(1080, 30), (720, 60), (480, 30)]);
+    }
+
+    #[test]
+    fn probe_skips_formats_without_url() {
+        let pr = json!({ "streamingData": { "adaptiveFormats": [
+            { "mimeType": "audio/mp4", "itag": 140 },
+            { "mimeType": "video/mp4", "url": "https://v" },
+            { "mimeType": "audio/webm", "url": "https://a" },
+        ] } });
+        assert_eq!(probe_url(&build(Client::Tv, "x", pr)), Some("https://a"));
+        let pr = json!({ "streamingData": { "adaptiveFormats": [{ "mimeType": "audio/mp4" }, { "mimeType": "video/mp4", "url": "https://v" }] } });
+        assert_eq!(probe_url(&build(Client::Tv, "x", pr)), Some("https://v"));
+        let pr = json!({ "streamingData": { "adaptiveFormats": [{ "mimeType": "audio/mp4" }] } });
+        assert_eq!(probe_url(&build(Client::Tv, "x", pr)), None);
     }
 }
 

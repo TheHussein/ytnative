@@ -387,6 +387,9 @@ fn main() {
         let mut foreground = true;
         // A key or a return to the foreground since the TV took the decoder back.
         let mut viewer_back = false;
+        // A video from a phone or a link waiting for the page over the player to close
+        // (`replace_player`): the player's entry, the page that was over it, and the video.
+        let mut play_after_pop: Option<AfterPop> = None;
         #[cfg(not(windows))]
         let mut plane_booted = false;
         while running {
@@ -634,6 +637,16 @@ fn main() {
                     }
                 }
             }
+            if let Some((player, over, _)) = &play_after_pop {
+                let top = d.pages().last().map(|(e, _)| *e);
+                if top == Some(*player) {
+                    if let Some((_, _, arg)) = play_after_pop.take() {
+                        d.request(MachineId::Nav, NavOp::Replace(arg));
+                    }
+                } else if top != Some(*over) {
+                    play_after_pop = None; // the viewer went elsewhere meanwhile
+                }
+            }
             if let Some(l) = lounge.as_mut() {
                 rig.store.lounge_code = l.code.lock().unwrap().clone();
                 let top = d.top_screen().map(|s| s.name());
@@ -646,10 +659,11 @@ fn main() {
                             rig.pending_start = Some((video_id.clone(), ms));
                         }
                         let arg = YtArg::Player { video_id, playlist };
-                        if over_player {
-                            d.request(MachineId::Nav, NavOp::Pop);
+                        if in_player {
+                            replace_player(&mut d, arg, &mut play_after_pop);
+                        } else {
+                            d.request(MachineId::Nav, NavOp::Push(arg));
                         }
-                        d.request(MachineId::Nav, if in_player { NavOp::Replace(arg) } else { NavOp::Push(arg) });
                         last_input = now;
                         rig.last_key_ms = now;
                     }
@@ -661,11 +675,8 @@ fn main() {
                     }
                     lounge::Action::Seek(ms) => rig.player.seek_to(ms),
                     lounge::Action::Stop => {
-                        if over_player {
-                            d.request(MachineId::Nav, NavOp::Pop);
-                        }
                         if in_player {
-                            d.request(MachineId::Nav, NavOp::Pop);
+                            close_player(&mut d);
                         }
                     }
                     lounge::Action::Connected(name) => {
@@ -677,13 +688,8 @@ fn main() {
                         if rig.store.settings.lounge_connect_notice {
                             rig.store.toast(i18n::tr("{} disconnected").replace("{}", &name), rig.now_ms);
                         }
-                        if rig.store.settings.lounge_close_on_disconnect {
-                            if over_player {
-                                d.request(MachineId::Nav, NavOp::Pop);
-                            }
-                            if in_player {
-                                d.request(MachineId::Nav, NavOp::Pop);
-                            }
+                        if rig.store.settings.lounge_close_on_disconnect && in_player {
+                            close_player(&mut d);
                         }
                     }
                     lounge::Action::Key(k) => {
@@ -723,11 +729,11 @@ fn main() {
                         let arg = YtArg::Player { video_id: v, playlist: None };
                         let top = d.top_screen().map(|s| s.name());
                         let over_player = rig.player.active() && (ui::comments_open() || ui::menu_open() || matches!(top, Some("comments" | "menu" | "info" | "chapters")));
-                        if over_player {
-                            d.request(MachineId::Nav, NavOp::Pop);
+                        if top == Some("player") || over_player {
+                            replace_player(&mut d, arg, &mut play_after_pop);
+                        } else {
+                            d.request(MachineId::Nav, NavOp::Push(arg));
                         }
-                        let in_player = top == Some("player") || over_player;
-                        d.request(MachineId::Nav, if in_player { NavOp::Replace(arg) } else { NavOp::Push(arg) });
                     }
                     Some(Link::Search(_)) if rig.store.settings.child_mode => log("launch: search refused (child mode)"),
                     Some(Link::Search(q)) => {
@@ -1017,6 +1023,32 @@ fn close_pages(d: &mut Dispatcher<YtHost>, names: &[&str]) -> bool {
     }
 }
 
+/// The player's page and what lies above it (the video's info). One page op commits per frame
+/// (the newest parked one wins), so the player and what is over it go in one `PopTo`.
+fn close_player(d: &mut Dispatcher<YtHost>) {
+    let pages = d.pages();
+    match pages.iter().rposition(|(_, n)| *n == "player") {
+        Some(i) if i > 0 => d.request(MachineId::Nav, NavOp::PopTo(pages[i - 1].0)),
+        _ => d.request(MachineId::Nav, NavOp::Pop),
+    }
+}
+
+/// A video waiting to replace the player: (the player's entry, the top page over it, the video).
+type AfterPop = (plx_machine::machine::EntryId, plx_machine::machine::EntryId, YtArg);
+
+/// Another video on the player: a page over it (the video's info) is closed first, and the
+/// replace waits in `after` until the player is on top again (one page op per frame).
+fn replace_player(d: &mut Dispatcher<YtHost>, arg: YtArg, after: &mut Option<AfterPop>) {
+    let pages = d.pages();
+    match pages.iter().rposition(|(_, n)| *n == "player") {
+        Some(i) if i + 1 < pages.len() => {
+            d.request(MachineId::Nav, NavOp::PopTo(pages[i].0));
+            *after = Some((pages[i].0, pages[pages.len() - 1].0, arg));
+        }
+        _ => d.request(MachineId::Nav, NavOp::Replace(arg)),
+    }
+}
+
 fn color_key(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>) {
     match act {
         "search" if rig.store.settings.child_mode => {}
@@ -1038,11 +1070,13 @@ fn color_key(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>) {
             let msg = if rig.store.settings.subtitles { "Subtitles on" } else { "Subtitles off" };
             rig.store.toast = Some((msg.into(), rig.now_ms + 2500));
         }
+        "speed" if !rig.player.active() => rig.store.toast = Some(("No video is playing".into(), rig.now_ms + 2500)),
         "speed" => {
             const R: [f32; 7] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 0.5];
             let cur = rig.player_view.rate;
             let i = R.iter().position(|r| (r - cur).abs() < 0.01).map_or(1, |i| (i + 1) % R.len());
             rig.player.set_rate(R[i]);
+            rig.remember_speed(R[i]);
             rig.store.toast = Some((format!("{}x", R[i]), rig.now_ms + 2500));
         }
         // Pressed again: the comments (replies included) or the chapters close.

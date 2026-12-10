@@ -147,22 +147,23 @@ impl Mp4Demuxer {
                 return Ok(());
             }
             let size = size as usize;
+            if &ty == b"mdat" {
+                self.extract(size as u64, false)?;
+                self.buf.drain(..size);
+                self.pos += size as u64;
+                continue;
+            }
+            // Consumed before parsing: a box that fails to parse must not stay at the front of
+            // the buffer and fail every later push too.
+            let start = self.pos;
+            let body: Vec<u8> = self.buf.drain(..size).skip(hdr).collect();
+            self.pos += size as u64;
             match &ty {
-                b"moov" => self.parse_moov(&self.buf[hdr..size].to_vec())?,
-                b"sidx" => {
-                    let end = self.pos + size as u64;
-                    self.index = Some(parse_sidx(&self.buf[hdr..size], end)?);
-                }
-                b"moof" => {
-                    let start = self.pos;
-                    let body = self.buf[hdr..size].to_vec();
-                    self.parse_moof(&body, start)?;
-                }
-                b"mdat" => self.extract(size as u64, false)?,
+                b"moov" => self.parse_moov(&body)?,
+                b"sidx" => self.index = Some(parse_sidx(&body, self.pos)?),
+                b"moof" => self.parse_moof(&body, start)?,
                 _ => {}
             }
-            self.buf.drain(..size);
-            self.pos += size as u64;
         }
     }
 
@@ -380,7 +381,7 @@ impl Demuxer for Mp4Demuxer {
     fn duration_ns(&self) -> Option<i64> {
         self.duration_ns.or_else(|| {
             let ix = self.index.as_ref()?;
-            ix.last().map(|s| s.start_ns + s.duration_ns)
+            ix.last().map(|s| s.start_ns.saturating_add(s.duration_ns))
         })
     }
 }
@@ -640,4 +641,38 @@ fn esds_asc(esds: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     r.bytes(len).map(<[u8]>::to_vec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bx(ty: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut b = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+        b.extend_from_slice(ty);
+        b.extend_from_slice(body);
+        b
+    }
+
+    #[test]
+    fn a_box_that_fails_to_parse_does_not_wedge_the_demuxer() {
+        let mut d = Mp4Demuxer::new();
+        // A moov without tracks fails...
+        assert!(d.push(&bx(b"moov", &[])).is_err());
+        assert_eq!(d.buffered(), 0);
+        // ...and the next box still parses: a sidx with one 1 s segment of 100 bytes.
+        let mut sidx = vec![0; 4];
+        sidx.extend_from_slice(&1u32.to_be_bytes()); // reference_ID
+        sidx.extend_from_slice(&1000u32.to_be_bytes()); // timescale
+        sidx.extend_from_slice(&0u32.to_be_bytes()); // earliest_presentation_time
+        sidx.extend_from_slice(&0u32.to_be_bytes()); // first_offset
+        sidx.extend_from_slice(&[0, 0, 0, 1]); // reserved, reference_count
+        sidx.extend_from_slice(&100u32.to_be_bytes());
+        sidx.extend_from_slice(&1000u32.to_be_bytes());
+        sidx.extend_from_slice(&0u32.to_be_bytes());
+        d.push(&bx(b"sidx", &sidx)).unwrap();
+        let ix = d.index().unwrap();
+        assert_eq!((ix[0].start_ns, ix[0].duration_ns, ix[0].size), (0, 1_000_000_000, 100));
+        assert_eq!(ix[0].offset, 8 + 8 + sidx.len() as u64);
+    }
 }

@@ -77,7 +77,9 @@ impl Branding {
         if !self.thumbnails.is_empty() {
             return None;
         }
-        let duration = self.video_duration.or(duration_secs).filter(|d| *d > 0.0)?;
+        // DeArrow sends 0 for a duration it does not know.
+        let known = |d: &f64| d.is_finite() && *d > 0.0;
+        let duration = self.video_duration.filter(known).or(duration_secs.filter(known))?;
         Some(self.random_time? * duration)
     }
 
@@ -198,6 +200,8 @@ mod tests {
         let no_dur = parse(r#"{"titles":[],"thumbnails":[],"randomTime":0.5}"#);
         assert_eq!(no_dur.random_frame_time(None), None);
         assert_eq!(no_dur.random_frame_time(Some(10.0)), Some(5.0));
+        let zero_dur = parse(r#"{"titles":[],"thumbnails":[],"randomTime":0.5,"videoDuration":0}"#);
+        assert_eq!(zero_dur.random_frame_time(Some(10.0)), Some(5.0));
     }
 
     #[test]

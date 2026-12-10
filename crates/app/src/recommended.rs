@@ -28,6 +28,9 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
 /// Frame clock (ms) of the next publish; 0 = none armed.
 static NEXT_AT: AtomicU32 = AtomicU32::new(0);
+/// Another account came: the next publish removes the last account's cards first (in the same
+/// worker, so the removal can never land after this account's cards).
+static CLEAR_FIRST: AtomicBool = AtomicBool::new(false);
 
 /// The app's own launch point: what its cards hang from (`listLaunchPoints` names it so).
 fn launch_point() -> String {
@@ -60,6 +63,9 @@ pub fn tick(now_ms: u32) {
     BUSY.store(true, Ordering::SeqCst);
     NEXT_AT.store(now_ms.wrapping_add(EVERY_MS), Ordering::SeqCst);
     let started = plx_base::task::spawn("home recommendations", || {
+        if CLEAR_FIRST.swap(false, Ordering::SeqCst) {
+            clear_now();
+        }
         match cards() {
             Ok(items) if !items.is_empty() => {
                 match publish(&items) {
@@ -75,7 +81,11 @@ pub fn tick(now_ms: u32) {
                     Ok(()) => crate::log(&format!("recommendations: {} cards published", items.len())),
                 }
             }
-            Ok(_) => crate::log("recommendations: nothing to publish (no videos in the feed)"),
+            // Cards still up (another account's) would no longer be this feed's.
+            Ok(_) => {
+                crate::log("recommendations: nothing to publish (no videos in the feed)");
+                clear();
+            }
             Err(e) => crate::log(&format!("recommendations: no card list this time: {e}")),
         }
         BUSY.store(false, Ordering::SeqCst);
@@ -99,18 +109,30 @@ pub fn set_enabled(enabled: bool, now_ms: u32) {
     }
 }
 
+/// Another account signed in or out: the last account's cards go, and this one's are published
+/// at once (after a publish still running for the last one), not up to half an hour later.
+pub fn account_changed(now_ms: u32) {
+    if ENABLED.load(Ordering::SeqCst) {
+        CLEAR_FIRST.store(true, Ordering::SeqCst);
+        NEXT_AT.store(now_ms, Ordering::SeqCst);
+    }
+}
+
 /// Removes this app's cards, leaving every other app's list alone.
 fn clear() {
     if cfg!(windows) {
         return;
     }
-    plx_base::task::spawn("home recommendations: clear", || {
-        let payload = serde_json::json!({ "launchPoints": [launch_point()] }).to_string();
-        match call(REMOVE_ALL, &payload) {
-            Ok(()) => crate::log("recommendations: cards removed"),
-            Err(e) => crate::log(&format!("recommendations: the cards were not removed: {e}")),
-        }
-    });
+    plx_base::task::spawn("home recommendations: clear", clear_now);
+}
+
+/// [`clear`] on this thread.
+fn clear_now() {
+    let payload = serde_json::json!({ "launchPoints": [launch_point()] }).to_string();
+    match call(REMOVE_ALL, &payload) {
+        Ok(()) => crate::log("recommendations: cards removed"),
+        Err(e) => crate::log(&format!("recommendations: the cards were not removed: {e}")),
+    }
 }
 
 /// The newest videos of the Subscriptions feed, or Home's first row when signed out.
@@ -277,5 +299,20 @@ mod tests {
         assert!(reply_ok(r#"{"returnValue":true}"#).is_ok());
         assert_eq!(reply_ok(r#"{"returnValue":false,"errorText":"not permitted"}"#), Err("not permitted".into()));
         assert!(reply_ok("<LSCallOneReply failed: not permitted>").is_err());
+    }
+
+    #[test]
+    fn another_account_publishes_at_once_only_when_on() {
+        ENABLED.store(false, Ordering::SeqCst);
+        NEXT_AT.store(0, Ordering::SeqCst);
+        account_changed(500);
+        assert_eq!(NEXT_AT.load(Ordering::SeqCst), 0);
+        ENABLED.store(true, Ordering::SeqCst);
+        NEXT_AT.store(9_000_000, Ordering::SeqCst);
+        account_changed(500);
+        assert_eq!(NEXT_AT.load(Ordering::SeqCst), 500);
+        assert!(CLEAR_FIRST.swap(false, Ordering::SeqCst));
+        ENABLED.store(false, Ordering::SeqCst);
+        NEXT_AT.store(0, Ordering::SeqCst);
     }
 }

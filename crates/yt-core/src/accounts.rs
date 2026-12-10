@@ -42,6 +42,11 @@ impl Account {
         self.password.is_some()
     }
 
+    /// No local password to ask for (none set, or an empty hash): may become current unasked.
+    fn unlocked(&self) -> bool {
+        self.password.as_deref().is_none_or(str::is_empty)
+    }
+
     pub fn check_password(&self, pw: &str) -> bool {
         self.password.as_deref().map_or(true, |h| verify_password(h, pw))
     }
@@ -110,7 +115,7 @@ impl Store {
                     // An empty accounts file stops the next load from migrating token.json again,
                     // which would bring back an old, possibly removed, account.
                     let s = Store::default();
-                    crate::fsutil::write_atomic(path, serde_json::to_string_pretty(&s)?.as_bytes())?;
+                    crate::fsutil::write_private(path, serde_json::to_string_pretty(&s)?.as_bytes())?;
                     return Ok(s);
                 }
             },
@@ -119,7 +124,12 @@ impl Store {
         }
         let mut s = Store::default();
         if let Ok(raw) = std::fs::read_to_string(legacy) {
-            let token: Token = serde_json::from_str(&raw).context("parsing token.json")?;
+            // A damaged token.json is set aside, as a damaged accounts file is: it never blocks
+            // loading (and so adding an account).
+            let Ok(token) = serde_json::from_str::<Token>(&raw) else {
+                let _ = std::fs::rename(legacy, legacy.with_extension("json.bad"));
+                return Ok(s);
+            };
             s.upsert(Account {
                 id: local_id(&token),
                 name: String::new(),
@@ -130,13 +140,13 @@ impl Store {
                 token,
                 password: None,
             });
-            crate::fsutil::write_atomic(path, serde_json::to_string_pretty(&s)?.as_bytes())?;
+            crate::fsutil::write_private(path, serde_json::to_string_pretty(&s)?.as_bytes())?;
         }
         Ok(s)
     }
 
     pub fn save(&self) -> Result<()> {
-        crate::fsutil::write_atomic(&store_file(), serde_json::to_string_pretty(self)?.as_bytes())
+        crate::fsutil::write_private(&store_file(), serde_json::to_string_pretty(self)?.as_bytes())
     }
 
     pub fn get(&self, id: &str) -> Option<&Account> {
@@ -147,8 +157,10 @@ impl Store {
         self.accounts.iter_mut().find(|a| a.id == id)
     }
 
+    /// The current account; without a valid `current`, the first one that has no password (a
+    /// locked account is only ever made current by switching to it, which asks for it).
     pub fn current(&self) -> Option<&Account> {
-        self.current.as_deref().and_then(|id| self.get(id)).or(self.accounts.first())
+        self.current.as_deref().and_then(|id| self.get(id)).or_else(|| self.accounts.iter().find(|a| a.unlocked()))
     }
 
     /// Adds or replaces (by id) an account and makes it current. Keeps an existing password.
@@ -182,13 +194,13 @@ impl Store {
         Ok(())
     }
 
-    /// Removes an account (locally: the token is not revoked). The first remaining one becomes
-    /// current if it was the current one.
+    /// Removes an account (locally: the token is not revoked). If it was the current one, the first
+    /// remaining one without a password becomes current, or none (signed out) when all have one.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.accounts.len();
         self.accounts.retain(|a| a.id != id);
         if self.current.as_deref() == Some(id) || self.current.as_deref().is_some_and(|c| self.get(c).is_none()) {
-            self.current = self.accounts.first().map(|a| a.id.clone());
+            self.current = self.accounts.iter().find(|a| a.unlocked()).map(|a| a.id.clone());
         }
         self.accounts.len() != before
     }
@@ -196,12 +208,25 @@ impl Store {
 
 // ---------- public, file-backed API ----------
 
+// Reads take the lock too: a load can write (the token.json migration, a damaged file set aside),
+// and must not see a save in progress (the in-place fallback of `write_atomic` is not atomic).
+
 pub fn list() -> Result<Vec<Account>> {
+    let _g = lock();
     Ok(Store::load()?.accounts)
 }
 
 pub fn current() -> Result<Option<Account>> {
+    let _g = lock();
     Ok(Store::load()?.current().cloned())
+}
+
+/// The accounts and the current one, from one read (one wait for the lock).
+pub fn list_and_current() -> Result<(Vec<Account>, Option<Account>)> {
+    let _g = lock();
+    let s = Store::load()?;
+    let current = s.current().cloned();
+    Ok((s.accounts, current))
 }
 
 pub fn switch(id: &str) -> Result<()> {
@@ -221,10 +246,12 @@ pub fn remove(id: &str) -> Result<bool> {
 
 /// Sets (Some) or clears (None) the local password of an account.
 pub fn set_password(id: &str, password: Option<&str>) -> Result<()> {
+    // Hashed before taking the lock: it is slow, and the frame thread reads the accounts.
+    let hash = password.map(hash_password);
     let _g = lock();
     let mut s = Store::load()?;
     let a = s.get_mut(id).context("no such account")?;
-    a.password = password.map(hash_password);
+    a.password = hash;
     s.save()
 }
 
@@ -435,8 +462,8 @@ pub fn add_identity(base_id: &str, identity: &Identity) -> Result<Account> {
 
 /// Fills in a placeholder account's profile (name/handle/avatar/id) from `accounts_list`.
 pub fn fill_profile(http: &reqwest::blocking::Client, cfg: &TvConfig, id: &str) -> Result<Account> {
-    let s = Store::load()?;
-    let a = s.get(id).context("no such account")?.clone();
+    // With a fresh token (refreshed if it expired); the lock is not held over the network calls.
+    let a = resolve(http, Some(id))?.context("no such account")?;
     let ids = identities(http, cfg, &a.token)?;
     let i = match &a.page_id {
         Some(p) => ids.iter().find(|i| i.page_id.as_deref() == Some(p)),
@@ -521,7 +548,10 @@ impl Session {
 
     /// The account this session acts as.
     pub fn account(&self) -> Result<Option<Account>> {
-        let s = Store::load()?;
+        let s = {
+            let _g = lock();
+            Store::load()?
+        };
         Ok(match &self.account {
             Some(id) => s.get(id).cloned(),
             None => s.current().cloned(),
@@ -629,6 +659,26 @@ mod tests {
         assert!(!s.remove("a"));
         let js = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Store>(&js).unwrap(), s);
+    }
+
+    #[test]
+    fn removing_the_current_account_never_makes_a_locked_one_current() {
+        let locked = |id: &str| Account { password: Some(hash_password("1234")), ..acct(id, id) };
+        let mut s = Store::default();
+        s.upsert(locked("l1"));
+        s.upsert(acct("open", "r"));
+        s.upsert(locked("l2"));
+        s.upsert(acct("gone", "g"));
+        assert!(s.remove("gone"));
+        assert_eq!(s.current.as_deref(), Some("open"));
+        assert!(s.remove("open"));
+        assert_eq!(s.current, None);
+        assert!(s.current().is_none(), "signed out, not in a locked account");
+        // An empty hash asks for nothing.
+        s.upsert(Account { password: Some(String::new()), ..acct("empty", "e") });
+        s.current = Some("l1".into());
+        assert!(s.remove("l1"));
+        assert_eq!(s.current().unwrap().id, "empty");
     }
 
     #[test]

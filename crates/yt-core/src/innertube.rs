@@ -182,11 +182,18 @@ impl Api<'_> {
     /// `player` with the player script's `signatureTimestamp`, which the stream URLs of a client
     /// that needs its challenges solved must match (`crate::jsc`).
     pub fn player_with(&self, client: Client, video_id: &str, bearer: Option<&str>, signature_timestamp: Option<u32>) -> Result<Value> {
+        self.player_as(client, video_id, bearer, signature_timestamp, None)
+    }
+
+    /// `player_with` for a brand account: `page_id` goes along as `X-Goog-PageId` (with a token
+    /// only; without one there is no account to pick a page of).
+    pub fn player_as(&self, client: Client, video_id: &str, bearer: Option<&str>, signature_timestamp: Option<u32>, page_id: Option<&str>) -> Result<Value> {
         let mut playback = json!({ "html5Preference": "HTML5_PREF_WANTS" });
         if let Some(sts) = signature_timestamp {
             playback["signatureTimestamp"] = json!(sts);
         }
-        self.call(
+        let headers: Vec<(&str, &str)> = page_id.filter(|_| bearer.is_some()).map(|p| ("X-Goog-PageId", p)).into_iter().collect();
+        self.call_with(
             client,
             "player",
             json!({
@@ -196,6 +203,7 @@ impl Api<'_> {
                 "racyCheckOk": true,
             }),
             bearer,
+            &headers,
         )
     }
 }

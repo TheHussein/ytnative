@@ -239,7 +239,19 @@ pub(crate) struct PlaylistContext {
 
 impl PlaylistContext {
     pub fn update(&mut self, c: &Command) {
-        if let Command::SetPlaylist(p) | Command::UpdatePlaylist(p) = c {
+        match c {
+            // A new playlist (or a lone video) replaces the old one's context entirely.
+            Command::SetPlaylist(p) => {
+                *self = PlaylistContext { ctt: p.ctt.clone(), list_id: p.list_id.clone(), current_index: p.current_index };
+                return;
+            }
+            Command::StopVideo => {
+                *self = PlaylistContext::default();
+                return;
+            }
+            _ => {}
+        }
+        if let Command::UpdatePlaylist(p) = c {
             if p.ctt.is_some() {
                 self.ctt = p.ctt.clone();
             }
@@ -512,5 +524,19 @@ mod tests {
         assert_eq!(PlayerState::Buffering as i32, 3);
         assert_eq!(secs(-3.0), "0");
         assert_eq!(secs(1.0 / 3.0), "0.333");
+    }
+
+    #[test]
+    fn set_playlist_replaces_the_context() {
+        let mut ctx = PlaylistContext::default();
+        ctx.update(&Command::SetPlaylist(Playlist { ctt: Some("CTT".into()), list_id: Some("PL1".into()), current_index: Some(2), ..Default::default() }));
+        ctx.update(&Command::UpdatePlaylist(Playlist { current_index: Some(3), ..Default::default() }));
+        assert_eq!((ctx.list_id.as_deref(), ctx.current_index, ctx.ctt.as_deref()), (Some("PL1"), Some(3), Some("CTT")));
+        // A lone video cast next: nothing of the playlist is echoed.
+        ctx.update(&Command::SetPlaylist(Playlist { video_id: "v".into(), ..Default::default() }));
+        assert_eq!((ctx.list_id.as_deref(), ctx.current_index, ctx.ctt.as_deref()), (None, None, None));
+        ctx.update(&Command::SetPlaylist(Playlist { list_id: Some("PL2".into()), ..Default::default() }));
+        ctx.update(&Command::StopVideo);
+        assert!(ctx.list_id.is_none());
     }
 }

@@ -30,6 +30,9 @@ pub struct SignInScreen {
     entry: EntryId,
     qr: Option<(String, QrCode)>,
     started: bool,
+    /// The sign-in this screen started has been seen under way: until then a "Done" is an
+    /// earlier sign-in's (linking another account), not this one's.
+    under_way: bool,
     /// The sign-in this screen started finished and the screen asked to close (once).
     left: bool,
     /// Opened at start while signed out: OK (or a click on its button) uses the app without an
@@ -40,7 +43,7 @@ pub struct SignInScreen {
 
 impl SignInScreen {
     pub fn new(entry: EntryId) -> Self {
-        SignInScreen { entry, qr: None, started: false, left: false, at_start: false, state: State("signin".into()) }
+        SignInScreen { entry, qr: None, started: false, under_way: false, left: false, at_start: false, state: State("signin".into()) }
     }
 
     /// The screen opened at start while signed out, with "Use without an account".
@@ -66,6 +69,12 @@ impl SignInScreen {
     /// from, without waiting for a key.
     fn leave_when_done(&mut self, cx: &Cx<'_, YtHost>, fx: &mut Effects<'_, YtHost>) {
         if self.left || !self.started {
+            return;
+        }
+        if matches!(cx.views.signin, SignIn::Starting | SignIn::Code { .. }) {
+            self.under_way = true;
+        }
+        if !self.under_way {
             return;
         }
         if let SignIn::Done(name) = cx.views.signin {

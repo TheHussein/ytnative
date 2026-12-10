@@ -3,6 +3,7 @@
 //! This is what a sandboxed app must use instead of the `luna-send` tool.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -72,21 +73,25 @@ enum Ctx {
 
 unsafe extern "C" fn on_reply(_sh: *mut c_void, msg: *mut c_void, ctx: *mut c_void) -> bool {
     // Every connection loads the same library, so any of them reads the payload.
-    let payload: unsafe extern "C" fn(*mut c_void) -> *const c_char = std::mem::transmute(PAYLOAD_FN);
+    let payload: unsafe extern "C" fn(*mut c_void) -> *const c_char = std::mem::transmute(PAYLOAD_FN.load(Ordering::Acquire));
     let p = payload(msg);
     let s = if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
-    match &mut *(ctx as *mut Ctx) {
-        Ctx::Once(tx) => {
+    let ctx = ctx as *mut Ctx;
+    if matches!(*ctx, Ctx::Once(_)) {
+        // A one-reply call gets exactly this one callback: its context is done.
+        if let Ctx::Once(tx) = *Box::from_raw(ctx) {
             let _ = tx.send(s);
-            // A one-reply call gets exactly this one callback: its context is done.
-            drop(Box::from_raw(ctx as *mut Ctx));
         }
-        Ctx::Sub(f) => f(&s),
+    } else if let Ctx::Sub(f) = &mut *ctx {
+        // A panic must not unwind into the C library (that aborts the app).
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&s))).is_err() {
+            crate::log("LS2: a subscription callback panicked");
+        }
     }
     true
 }
 
-static mut PAYLOAD_FN: usize = 0;
+static PAYLOAD_FN: AtomicUsize = AtomicUsize::new(0);
 /// The GLib main loop every connection is attached to (one thread runs it).
 static mut MAIN_LOOP: usize = 0;
 
@@ -166,7 +171,7 @@ impl Luna {
             if context.is_null() {
                 return Err("SDL's connection is not attached to a main context".into());
             }
-            PAYLOAD_FN = api.payload as usize;
+            PAYLOAD_FN.store(api.payload as usize, Ordering::Release);
             let owner = Owner { context, invoke: sym(glib, "g_main_context_invoke")? };
             let l: &'static Luna = Box::leak(Box::new(Luna { api, handle, owner: Some(owner) }));
             crate::log("LS2: borrowed SDL's app connection");
@@ -184,16 +189,18 @@ impl Luna {
             tx: mpsc::Sender<R>,
         }
         unsafe extern "C" fn run<R>(data: *mut c_void) -> c_int {
-            let task = &mut *(data as *mut Task<R>);
-            if let Some(f) = task.f.take() {
-                let _ = task.tx.send(f());
+            // The task is ours: the waiting caller may return the moment the send wakes it.
+            let task = Box::from_raw(data as *mut Task<R>);
+            let Task { f, tx } = *task;
+            if let Some(f) = f {
+                let _ = tx.send(f());
             }
             0 // G_SOURCE_REMOVE
         }
         let (tx, rx) = mpsc::channel();
-        let mut task = Task { f: Some(Box::new(f)), tx };
-        unsafe { (owner.invoke)(owner.context, run::<R>, &mut task as *mut Task<R> as *mut c_void) };
-        // `task` lives on this stack until the owner has run it.
+        let task = Box::into_raw(Box::new(Task { f: Some(Box::new(f)), tx }));
+        // Freed by `run`; `f` borrows only what outlives this wait, and has finished when it ends.
+        unsafe { (owner.invoke)(owner.context, run::<R>, task as *mut c_void) };
         rx.recv().expect("bus task dropped")
     }
 
@@ -235,21 +242,23 @@ impl Luna {
                 return Err(format!("LSRegister failed: {last_err}"));
             }
 
-            // Default main context, run on its own thread; luna callbacks fire there.
-            let first = MAIN_LOOP == 0;
-            if first {
-                MAIN_LOOP = loop_new(std::ptr::null_mut(), 0) as usize;
-            }
-            let main_loop = MAIN_LOOP;
-            let mut err: LSError = std::mem::zeroed();
-            (api.error_init)(&mut err);
-            if !(api.gmain_attach)(handle, main_loop as *mut c_void, &mut err) {
-                return Err("LSGmainAttach failed".into());
-            }
-            PAYLOAD_FN = api.payload as usize;
-            if first {
+            // Default main context, run on its own thread; luna callbacks fire there. While it runs,
+            // this thread owns the context: the frame loop's pump (`wl::ls2_pump`) cannot acquire it
+            // and returns at once, so the two never dispatch concurrently.
+            // Started with the loop, so a failed first attach does not leave later connections on
+            // a loop nobody runs (they attach while it runs anyway).
+            if MAIN_LOOP == 0 {
+                let main_loop = loop_new(std::ptr::null_mut(), 0) as usize;
+                MAIN_LOOP = main_loop;
                 std::thread::spawn(move || loop_run(main_loop as *mut c_void));
             }
+            let mut err: LSError = std::mem::zeroed();
+            (api.error_init)(&mut err);
+            if !(api.gmain_attach)(handle, MAIN_LOOP as *mut c_void, &mut err) {
+                (api.error_free)(&mut err);
+                return Err("LSGmainAttach failed".into());
+            }
+            PAYLOAD_FN.store(api.payload as usize, Ordering::Release);
             Ok(Box::leak(Box::new(Luna { api, handle, owner: None })))
         }
     }
@@ -296,6 +305,8 @@ impl Luna {
                 let m = if err.message.is_null() { "?".into() } else { CStr::from_ptr(err.message).to_string_lossy().into_owned() };
                 crate::log(&format!("LSCall {uri}: {m}"));
                 (self.api.error_free)(&mut err);
+                // A refused call never calls back.
+                drop(Box::from_raw(ctx as *mut Ctx));
             }
             ok
         }

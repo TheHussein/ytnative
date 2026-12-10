@@ -381,8 +381,9 @@ impl Player {
                 Err(e) => {
                     crate::log(&format!("player: {e:#}"));
                     crate::log(&format!("player: clients: {}", yt_core::streams::last_failure()));
+                    let mut s = status.lock().unwrap();
                     if live() {
-                        status.lock().unwrap().phase = Phase::Failed(format!("{e:#}"));
+                        s.phase = Phase::Failed(format!("{e:#}"));
                     }
                 }
             }
@@ -616,11 +617,13 @@ fn run(
         }
         g.as_mut().unwrap().resolve(video_id)?
     };
-    if !live() {
-        return Ok(false);
-    }
     {
+        // Checked under the status lock: a start or stop bumps the number before it resets the
+        // status, so a worker left behind never writes into the next video's.
         let mut s = status.lock().unwrap();
+        if !live() {
+            return Ok(false);
+        }
         s.title = resolved.title.clone();
         s.author = resolved.author.clone();
         s.duration_ms = resolved.length_secs * 1000;
@@ -635,6 +638,9 @@ fn run(
     }
     {
         let mut s = status.lock().unwrap();
+        if !live() {
+            return Ok(false);
+        }
         // Loading only together with the caption tracks etc. below: the frame loop loads captions
         // as soon as it sees a video past Resolving.
         s.phase = Phase::Loading;
@@ -649,8 +655,8 @@ fn run(
             .adaptive
             .iter()
             .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("video/")))
-            .filter_map(|f| f["height"].as_u64())
-            .filter(|h| *h <= prefs.max_height)
+            .map(yt_core::mpd::rung) // a vertical video's 1080x1920 is 1080p
+            .filter(|h| *h > 0 && *h <= prefs.max_height)
             .max()
             .unwrap_or(0) as u32;
     }
@@ -716,12 +722,14 @@ fn run(
                 master = yt_core::streams::filter_hls(&master, h);
             }
         }
-        let path = "/tmp/ytnative/live.m3u8";
-        std::fs::write(path, master)?;
-        crate::log("player: live stream via HLS");
+        // Checked before the write: the fetch above can take seconds, and a worker left behind
+        // must not overwrite the playlist a newer start has loaded.
         if !set_formats(crate::video_details::Formats { engine: crate::video_details::Engine::System, ..Default::default() }) {
             return Ok(false);
         }
+        let path = "/tmp/ytnative/live.m3u8";
+        std::fs::write(path, master)?;
+        crate::log("player: live stream via HLS");
         path
     } else {
         let mpd = resolved.mpd(prefs).ok_or_else(|| anyhow::anyhow!("no H.264 streams for this video"))?;
@@ -743,12 +751,18 @@ fn run(
     crate::log(&format!("player: load -> {r}"));
     let v: serde_json::Value = serde_json::from_str(&r).unwrap_or_default();
     let mid = v["mediaId"].as_str().ok_or_else(|| anyhow::anyhow!("media service refused the load: {r}"))?.to_string();
-    if !live() {
-        // Left while loading: this pipeline is nobody's; unload it here.
-        luna.call("luna://com.webos.media/unload", &format!(r#"{{"mediaId":{}}}"#, json_str(&mid)));
-        return Ok(false);
+    {
+        // Under the lock `stop` takes the media id with (after bumping the number): either it
+        // finds this id and unloads it, or this sees the new number and unloads it here.
+        let mut g = media_id.lock().unwrap();
+        if !live() {
+            // Left while loading: this pipeline is nobody's; unload it here.
+            drop(g);
+            luna.call("luna://com.webos.media/unload", &format!(r#"{{"mediaId":{}}}"#, json_str(&mid)));
+            return Ok(false);
+        }
+        *g = Some(mid.clone());
     }
-    *media_id.lock().unwrap() = Some(mid.clone());
 
     let (st, current, me) = (status.clone(), media_id.clone(), mid.clone());
     luna.subscribe("luna://com.webos.media/subscribe", &format!(r#"{{"mediaId":{},"subscribe":true}}"#, json_str(&mid)), move |msg| {

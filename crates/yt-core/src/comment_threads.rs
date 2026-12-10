@@ -224,8 +224,9 @@ fn field(b: &[u8], want: u64) -> Option<&[u8]> {
             1 => i += 8,
             5 => i += 4,
             2 => {
-                let len = varint(b, &mut i)? as usize;
-                let data = b.get(i..i + len)?;
+                // Checked: a corrupt length must not wrap on 32-bit.
+                let len = usize::try_from(varint(b, &mut i)?).ok()?;
+                let data = b.get(i..i.checked_add(len)?)?;
                 i += len;
                 if key >> 3 == want {
                     return Some(data);

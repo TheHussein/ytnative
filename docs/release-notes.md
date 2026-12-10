@@ -18,7 +18,7 @@
 - Fixed: thumbnails that failed while the TV was offline never loaded again
 - Fixed: after a live stream ended, the app kept asking for new parts of it
 - Fixed: casting a single video after a playlist from the phone still reported the old playlist
-- Fixed: Shorts cards were missing YouTube's own menu actions (such as "Not interested")
+- Fixed: Shorts cards were missing YouTube's own menu actions
 - Changed: Quad9 is no longer offered for DNS over HTTPS (Quad9 retired the service the app used); a saved Quad9 means off
 - Fixed: several rare crashes and hangs: bus connection races, voice search opening duplicate searches, malformed video data, text rendering, the cast (DIAL) server, and stuck background jobs
 - Sign-in token files are readable only by the app (when it does not run as root)

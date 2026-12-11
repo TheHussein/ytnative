@@ -4,8 +4,8 @@
 //!
 //! Protocol: connect, send whitespace-separated tokens ending with a newline, read the reply until
 //! the server closes. Tokens are the TV ones (`up down left right ok enter back exit`) plus
-//! `wait:<ms>` and `shot` / `shot:<name>`, which saves a presented frame as
-//! `<shot dir>/<name>.png`. Tokens run in order, one key every `KEY_GAP_MS` (a key per frame
+//! `wait:<ms>`, `end` (the playing video runs to its end) and `shot` / `shot:<name>`, which saves
+//! a presented frame as `<shot dir>/<name>.png`. Tokens run in order, one key every `KEY_GAP_MS` (a key per frame
 //! batch, like a person pressing a remote; OK is followed by a short settle so its press commits),
 //! so `down down ok wait:1500 shot:x` does what it reads.
 //! The reply (`ok`, or `shot <path>` for each screenshot) is sent once the whole request ran.
@@ -39,6 +39,8 @@ enum Step {
     RepeatOnce(u32),
     Wait(u32),
     Shot(PathBuf),
+    /// The playing video runs to its end.
+    End,
     Exit,
     /// End of a request: reply on this connection.
     Done(usize),
@@ -59,6 +61,8 @@ pub struct Remote {
     not_before: u32,
     /// The shot at the front of the queue, to be taken by the next presented frame.
     shot: Option<PathBuf>,
+    /// An `end` token ran: the main loop ends the video (`take_end`).
+    end: bool,
 }
 
 fn shot_dir() -> PathBuf {
@@ -85,6 +89,7 @@ fn parse(tok: &str) -> Option<Step> {
         // Any remote key by its webOS code, e.g. wcode:261 (play/pause).
         t if t.starts_with("wcode:") => Step::Key(0, t[6..].parse().ok()?),
         "exit" => Step::Exit,
+        "end" => Step::End,
         t if t.starts_with("wait:") => Step::Wait(t[5..].parse().ok()?),
         t if t.starts_with("wheel:") => Step::Wheel(t[6..].parse().ok()?),
         t if t.starts_with("move:") || t.starts_with("click:") => {
@@ -116,7 +121,7 @@ impl Remote {
         };
         listener.set_nonblocking(true).ok()?;
         crate::log(&format!("sim remote: listening on 127.0.0.1:{port}"));
-        Some(Remote { listener, conns: Vec::new(), steps: VecDeque::new(), not_before: 0, shot: None })
+        Some(Remote { listener, conns: Vec::new(), steps: VecDeque::new(), not_before: 0, shot: None, end: false })
     }
 
     fn read_requests(&mut self) {
@@ -242,11 +247,21 @@ impl Remote {
                 }
                 Step::Wait(ms) => self.not_before = now.ms + ms,
                 Step::Shot(p) => self.shot = Some(p),
+                Step::End => {
+                    self.end = true;
+                    self.not_before = now.ms + KEY_GAP_MS;
+                    break;
+                }
                 Step::Exit => *quit = true,
                 Step::Done(id) => self.finish(id),
             }
         }
         out
+    }
+
+    /// An `end` token ran since the last call.
+    pub fn take_end(&mut self) -> bool {
+        std::mem::take(&mut self.end)
     }
 
     /// A screenshot is waiting for the next presented frame.

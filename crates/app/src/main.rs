@@ -27,7 +27,6 @@ mod lounge;
 mod net;
 #[cfg_attr(windows, allow(dead_code))] // applied by the TV player only
 mod loudness;
-#[allow(dead_code)] // the host and the main loop apply these rules
 mod mini;
 mod next_up;
 mod play_queue;
@@ -610,6 +609,12 @@ fn main() {
                     running = false;
                 }
             }
+            // Simulator: the `end` token runs the fake clock to the video's end.
+            #[cfg(windows)]
+            if remote.as_mut().is_some_and(|r| r.take_end()) {
+                let end = rig.player_view.duration_ms;
+                rig.player.seek_to(end);
+            }
 
             if !inputs.is_empty() || wake {
                 last_input = now;
@@ -649,6 +654,9 @@ fn main() {
             if let Some((video_id, playlist)) = rig.system_restart.take_if(|_| foreground) {
                 if d.top_screen().map(|s| s.name()) == Some("player") {
                     d.request(MachineId::Nav, NavOp::Replace(YtArg::Player { video_id, playlist }));
+                } else if rig.mini.on {
+                    // No player page to replace: the mini player starts it again in its window.
+                    rig.mini_restart(video_id, playlist);
                 }
             }
             // The TV took the decoder back: the video starts again where it was once the app is in
@@ -663,6 +671,9 @@ fn main() {
                     if on_player && rig.player_view.video_id == video_id {
                         log(&format!("decoder taken back: restarting {video_id}"));
                         d.request(MachineId::Nav, NavOp::Replace(YtArg::Player { video_id, playlist }));
+                    } else if rig.mini.on && rig.player_view.video_id == video_id {
+                        log(&format!("decoder taken back: restarting {video_id} in the mini player"));
+                        rig.mini_restart(video_id, playlist);
                     }
                 }
             }
@@ -679,7 +690,8 @@ fn main() {
             if let Some(l) = lounge.as_mut() {
                 rig.store.lounge_code = l.code.lock().unwrap().clone();
                 let top = d.top_screen().map(|s| s.name());
-                let over_player = rig.player.active() && (ui::comments_open() || ui::menu_open() || matches!(top, Some("comments" | "menu" | "info" | "chapters")));
+                // Not the mini player's video: a menu or comments over it belong to a list's card.
+                let over_player = rig.player.active() && !rig.mini.on && (ui::comments_open() || ui::menu_open() || matches!(top, Some("comments" | "menu" | "info" | "chapters")));
                 let in_player = top == Some("player") || over_player;
                 match l.poll(&rig.player_view) {
                     lounge::Action::Play { video_id, start_ms, playlist } => {
@@ -712,6 +724,8 @@ fn main() {
                     lounge::Action::Stop => {
                         if in_player {
                             close_player(&mut d);
+                        } else if rig.mini.on {
+                            rig.mini_close();
                         }
                     }
                     lounge::Action::Connected(name) => {
@@ -723,8 +737,12 @@ fn main() {
                         if rig.store.settings.lounge_connect_notice {
                             rig.store.toast(i18n::tr("{} disconnected").replace("{}", &name), rig.now_ms);
                         }
-                        if rig.store.settings.lounge_close_on_disconnect && in_player {
-                            close_player(&mut d);
+                        if rig.store.settings.lounge_close_on_disconnect {
+                            if in_player {
+                                close_player(&mut d);
+                            } else if rig.mini.on {
+                                rig.mini_close();
+                            }
                         }
                     }
                     lounge::Action::Key(k) => {
@@ -763,7 +781,7 @@ fn main() {
                         log(&format!("launch: play {v}"));
                         let arg = YtArg::Player { video_id: v, playlist: None };
                         let top = d.top_screen().map(|s| s.name());
-                        let over_player = rig.player.active() && (ui::comments_open() || ui::menu_open() || matches!(top, Some("comments" | "menu" | "info" | "chapters")));
+                        let over_player = rig.player.active() && !rig.mini.on && (ui::comments_open() || ui::menu_open() || matches!(top, Some("comments" | "menu" | "info" | "chapters")));
                         if top == Some("player") || over_player {
                             replace_player(&mut d, arg, &mut play_after_pop);
                         } else {
@@ -804,6 +822,10 @@ fn main() {
             images::THUMBS.deliver();
             rig.screen_shown = foreground && !blanked;
             let results = rig.drain(now);
+            // The mini player's keys and pointer, whatever sent them (the remote, a phone, the
+            // dev remote), before the page sees them; then its clocks.
+            mini_input(&mut inputs, &mut rig, &mut d, now);
+            rig.mini_tick(now, dt * 1000.0);
             if std::env::var_os("YTNATIVE_PTR_DEBUG").is_some() {
                 for e in &inputs {
                     if let plx_machine::machine::InputKind::Pointer { x, y, .. } | plx_machine::machine::InputKind::Click { x, y, .. } = e.kind {
@@ -832,7 +854,10 @@ fn main() {
                 const L_BAND: f32 = 110.0;
                 const R_BAND: f32 = 80.0;
                 let top = d.top_screen().map(|s| s.name());
-                let v_side = pointer_at.filter(|_| !mouse_down && (top != Some("player") || ui::comments_open() || ui::menu_open())).and_then(|(_, y)| {
+                // Over the mini player's window (it sits in the bands) the pointer rests on the
+                // window, not at the edge; its moves there do not reach `pointer_at` either.
+                let on_mini = rig.mini.hover || rig.mini.press.is_some();
+                let v_side = pointer_at.filter(|_| !mouse_down && !on_mini && (top != Some("player") || ui::comments_open() || ui::menu_open())).and_then(|(_, y)| {
                     if y < V_BAND {
                         Some((1i8, y, V_BAND))
                     } else if y >= 1080.0 - V_BAND {
@@ -849,7 +874,7 @@ fn main() {
                 } else if let Some(dir) = edge_v.step(v_side, now, 6.0) {
                     inputs.extend(input::wheel(dir as i32, tick));
                 }
-                let h_side = pointer_at.filter(|&(_, y)| !mouse_down && top == Some("browse") && (120.0..1056.0).contains(&y)).and_then(|(x, _)| {
+                let h_side = pointer_at.filter(|&(_, y)| !mouse_down && !on_mini && top == Some("browse") && (120.0..1056.0).contains(&y)).and_then(|(x, _)| {
                     if x >= 1920.0 - R_BAND {
                         Some((1i8, 1920.0 - x, R_BAND))
                     } else if x < L_BAND && !ui::sidebar_shown() {
@@ -867,13 +892,15 @@ fn main() {
                     });
                 }
             }
-            // Idle pointer: hide it after a few seconds without motion (sooner while a video plays).
+            // Idle pointer: hide it after a few seconds without motion (sooner while a video plays
+            // full screen; under the mini player the lists are in use).
             if !cursor_hidden && !mouse_down {
-                let idle = if rig.player.active() { 3000 } else { 5000 };
+                let idle = if rig.player.active() && !rig.mini.on { 3000 } else { 5000 };
                 if now.wrapping_sub(cursor_motion_at) > idle {
                     hide_cursor();
                     cursor_hidden = true;
                     pointer_at = None;
+                    rig.mini.hover = false;
                     // Screens drop their pointer hover (the player's highlighted OSD button).
                     inputs.push(plx_machine::machine::InputEvent {
                         at: tick,
@@ -932,7 +959,9 @@ fn main() {
                 // Only while the player or one of its overlays is on top: a full page opened from the
                 // player (Search, Settings, a channel) must not be see-through.
                 let top = d.top_screen().map(|s| s.name());
-                let video = (rig.player.active() && matches!(top, Some("player" | "menu" | "comments" | "info" | "chapters")))
+                // Not for the mini player's video: the page under a card's menu stays opaque, and
+                // the window gets its own hole below.
+                let video = (rig.player.active() && !rig.mini.on && matches!(top, Some("player" | "menu" | "comments" | "info" | "chapters")))
                     || d.top_screen().map(|s| s.render()) == Some(plx_ui::screen::RenderStrategy::VideoPlane);
                 if video {
                     // Alpha 0: the compositor shows the hardware video plane through the UI plane.
@@ -946,6 +975,7 @@ fn main() {
                     d.draw(&mut rig, true);
                 });
                 preview::punch();
+                mini_draw(&rig);
                 #[cfg(windows)]
                 if let Some(r) = remote.as_mut() {
                     let (mut dw, mut dh) = (0, 0);
@@ -992,6 +1022,113 @@ fn main() {
         }
         #[cfg(windows)]
         sdl::SDL_Quit();
+    }
+}
+
+/// The mini player's share of this pass's input: its keys and its pointer events are taken out of
+/// `inputs` ([`mini::filter`]) and what they ask for is done.
+fn mini_input(inputs: &mut Vec<plx_machine::machine::InputEvent<u32>>, rig: &mut AppRig, d: &mut Dispatcher<YtHost>, now: u32) {
+    let before = inputs.len();
+    let at = mini::rect(rig.store.settings.mini_corner, rig.store.settings.mini_size);
+    let surface_up = !d.surfaces_up().is_empty();
+    let black = rig.mini.on && rig.mini.scrim >= 1.0;
+    for act in mini::filter(&mut rig.mini, at, surface_up, black, now, inputs) {
+        match act {
+            mini::Do::Pause(wcode) => {
+                let playing = rig.player_view.phase == player::Phase::Playing;
+                let toggle = match wcode {
+                    450 => !playing,
+                    72 => playing,
+                    _ => true,
+                };
+                if toggle {
+                    rig.mini_toggle_pause();
+                }
+            }
+            mini::Do::Close => rig.mini_close(),
+            // The player's page asks for the video the window plays, and is given its playback.
+            mini::Do::Expand => {
+                if let Some(arg) = rig.mini_expand_arg() {
+                    d.request(MachineId::Nav, NavOp::Push(arg));
+                }
+            }
+        }
+    }
+    // What was taken changed the window, not the page: a frame is due all the same.
+    if inputs.len() != before {
+        ui::animating();
+    }
+}
+
+/// The mini player over the drawn page: the page dimmed (`scrim`), the hole the video shows
+/// through, and the window's frame while it is in use. Rectangles only, and nothing at all
+/// over a window nobody is using (an OLED panel keeps what stays lit).
+fn mini_draw(rig: &AppRig) {
+    use plx_ui::Rect;
+    let m = &rig.mini;
+    if !m.on {
+        return;
+    }
+    let p = plx_ui::Painter::root();
+    let [x, y, w, h] = m.now;
+    if m.scrim > 0.0 {
+        ui::fill(p, Rect::new(0.0, 0.0, 1920.0, 1080.0), 0.0, [0.0, 0.0, 0.0, m.scrim]);
+    }
+    // Alpha 0 where the picture is: the compositor shows the video plane through it.
+    plx_gfx::gfx::clip_set(x, y, w, h);
+    plx_gfx::gfx::frame_clear_through();
+    plx_gfx::gfx::clip_clear();
+    let st = &rig.player_view;
+    // Windows simulator: no video plane; mark where the picture would be, and what plays.
+    #[cfg(windows)]
+    {
+        let s = &rig.store.settings;
+        let corner = ["TL", "TR", "BL", "BR"][s.mini_corner.min(3) as usize];
+        let size = ["S", "M", "L"][s.mini_size.min(2) as usize];
+        let phase = match &st.phase {
+            player::Phase::Playing => "playing",
+            player::Phase::Paused => "paused",
+            player::Phase::Ended => "ended",
+            player::Phase::Failed(_) => "failed",
+            _ => "loading",
+        };
+        ui::fill(p, Rect::new(x, y, w, h), 0.0, [0.10, 0.14, 0.22, 1.0]);
+        ui::text_raw(p, &format!("mini {corner} {size} {} {phase}", ui::fmt_time(st.position_ms)), x + 16.0, y + 14.0, 22, ui::DIM, ui::ALIGN_LEFT, false);
+    }
+    let a = m.chrome;
+    if a <= 0.0 {
+        return;
+    }
+    let white = [1.0, 1.0, 1.0, a];
+    let mut accent = ui::accent();
+    accent[3] *= a;
+    // The frame: four strips along the window's edges.
+    const RING: f32 = 3.0;
+    for r in [Rect::new(x, y, w, RING), Rect::new(x, y + h - RING, w, RING), Rect::new(x, y + RING, RING, h - 2.0 * RING), Rect::new(x + w - RING, y + RING, RING, h - 2.0 * RING)] {
+        ui::fill(p, r, 0.0, accent);
+    }
+    // How far the video is, along the bottom.
+    if st.duration_ms > 0 {
+        let (bx, by, bw) = (x + RING, y + h - RING - 4.0, w - 2.0 * RING);
+        let share = (st.position_ms as f32 / st.duration_ms as f32).clamp(0.0, 1.0);
+        ui::fill(p, Rect::new(bx, by, bw, 4.0), 0.0, [1.0, 1.0, 1.0, 0.3 * a]);
+        ui::fill(p, Rect::new(bx, by, bw * share, 4.0), 0.0, accent);
+    }
+    if st.phase == player::Phase::Paused {
+        let (cx, cy, bh) = (x + w / 2.0, y + h / 2.0, (h * 0.22).max(8.0));
+        let bw = bh * 0.3;
+        ui::fill(p, Rect::new(cx - bw * 1.6, cy - bh / 2.0, bw, bh), 0.0, white);
+        ui::fill(p, Rect::new(cx + bw * 0.6, cy - bh / 2.0, bw, bh), 0.0, white);
+    }
+    // Under the pointer: the close button, a cross of small squares on a dark ground.
+    if m.hover || m.press.is_some() {
+        let [zx, zy, zw, zh] = mini::close_zone(m.now);
+        ui::fill(p, Rect::new(zx, zy, zw, zh), 0.0, [0.0, 0.0, 0.0, 0.7 * a]);
+        for i in 0..6 {
+            let t = 11.0 + i as f32 * 3.6;
+            ui::fill(p, Rect::new(zx + t, zy + t, 4.0, 4.0), 0.0, white);
+            ui::fill(p, Rect::new(zx + zw - t - 4.0, zy + t, 4.0, 4.0), 0.0, white);
+        }
     }
 }
 
@@ -1148,6 +1285,16 @@ fn color_key(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>) {
             }
         }
         "screen off" => rig.screen_off = true,
+        // The keys go to the mini player's window, or back to the page (not under a menu or a
+        // panel, whose keys they are).
+        "mini player" if rig.mini.on => {
+            if d.surfaces_up().is_empty() {
+                rig.mini.focused = !rig.mini.focused;
+                rig.mini.touched_ms = rig.now_ms;
+                ui::animating();
+            }
+        }
+        "mini player" if !rig.player.active() => rig.store.toast = Some(("No video is playing".into(), rig.now_ms + 2500)),
         _ => {}
     }
 }

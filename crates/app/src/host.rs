@@ -1986,11 +1986,12 @@ impl AppRig {
 
     /// The mini player comes up or goes, with what follows it everywhere: the view the screens
     /// read (this frame's already, for a page uncovered by the same BACK) and Search's keyboard.
+    /// A press it took stays its own (`swallow_up`, `press`): the release comes after it went.
     fn set_mini(&mut self, on: bool) {
         self.mini.on = on;
         self.mini.focused = false;
         self.mini.hover = false;
-        self.mini.swallow_up = None;
+        self.mini.expanding = None;
         self.mini.ended_handled = false;
         self.player_view.mini = on.then_some(self.mini.now);
         crate::textin::set_mini(on);
@@ -2009,6 +2010,7 @@ impl AppRig {
         self.mini.now = crate::mini::FULL;
         self.mini.touched_ms = self.now_ms;
         self.mini.scrim = 0.0;
+        self.mini.chrome = 0.0;
         self.set_mini(true);
         // No page is left to answer the queue's loads; they need no answer.
         self.queue_from = Some(MachineId::Nav);
@@ -2058,7 +2060,6 @@ impl AppRig {
 
     /// The video in the mini player starts again (another engine, after an error or the decoder
     /// taken back; `pending_start` says where) and stays in the window.
-    #[allow(dead_code)] // the main loop's restarts
     pub fn mini_restart(&mut self, video_id: String, playlist: Option<String>) {
         self.stop_video();
         self.mini.ended_handled = false;
@@ -2066,7 +2067,6 @@ impl AppRig {
     }
 
     /// Play / pause on the mini player; on a video that has ended, it plays again.
-    #[allow(dead_code)] // the main loop's keys
     pub fn mini_toggle_pause(&mut self) {
         self.mini.touched_ms = self.now_ms;
         if self.player_view.phase == Phase::Ended && !self.player_view.video_id.is_empty() {
@@ -2080,9 +2080,29 @@ impl AppRig {
 
     /// The player page that takes the mini player's video back to the full screen (its Play is
     /// answered by adopting the playback).
-    #[allow(dead_code)] // the main loop's keys
     pub fn mini_expand_arg(&self) -> Option<YtArg> {
         self.mini.on.then(|| YtArg::Player { video_id: self.player_view.video_id.clone(), playlist: self.current_playlist.clone() })
+    }
+
+    /// The mini player's clocks, once per pass of the main loop: its window gives the keys back,
+    /// the page under it dims (an idle page under a playing video would burn into an OLED
+    /// panel) and its frame fades. A paused video does not keep a black page: it closes.
+    pub fn mini_tick(&mut self, now: u32, dt_ms: f32) {
+        if !self.mini.on {
+            return;
+        }
+        let idle = now.wrapping_sub(self.last_key_ms);
+        let black_after = self.idle_blank_ms().unwrap_or(300_000);
+        let moving = crate::mini::tick(&mut self.mini, now, idle, black_after, dt_ms);
+        if self.mini.scrim >= 1.0 && self.player_view.phase == Phase::Paused {
+            self.mini_close();
+            crate::ui::animating();
+            return;
+        }
+        // While the frame shows, its progress line moves with the video.
+        if moving || (self.mini.chrome > 0.0 && self.playing()) {
+            crate::ui::animating();
+        }
     }
 
     /// The end of the video in the mini player, which no player page is there to act on: the

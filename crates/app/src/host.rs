@@ -1958,6 +1958,159 @@ impl AppRig {
     pub fn playing(&self) -> bool {
         self.player_view.phase == Phase::Playing
     }
+
+    /// Starts `video_id` in the player (`from`: the machine its queue loads answer to).
+    fn start_video(&mut self, from: MachineId, video_id: String, playlist: Option<String>) {
+        crate::log(&format!("play {video_id} (playlist {playlist:?})"));
+        self.queue_from = Some(from);
+        self.stopped_ms = None;
+        // The playlist panel of this playback is looked at afresh (the same video may come
+        // back with its playlist after the queue ended).
+        self.queue_panel_for.clear();
+        // A playlist video plays again: a "Play next" video that cut in is over.
+        if let Some(q) = self.store.play_queue.as_mut().filter(|q| q.contains(&video_id)) {
+            q.resume_after = None;
+        }
+        // One pipeline at a time: a card's preview is unloaded before the player loads.
+        crate::preview::stop();
+        // A queued video leaves "Play next" once it plays, however it was started.
+        let queued = self.store.play_next.len();
+        self.store.play_next.retain(|v| v.video_id != video_id);
+        if self.store.play_next.len() != queued {
+            self.play_next_changed();
+        }
+        // Without history: asked for this video, or the same playback starting again
+        // (repeat, another audio track).
+        let again = self.player_view.video_id == video_id && self.player_view.phase != Phase::Idle;
+        if self.pending_private.take().as_deref() == Some(video_id.as_str()) {
+            self.private_video = Some(video_id.clone());
+        } else if !again {
+            self.private_video = None;
+        }
+        let audio_only = self.audio_only_pick.unwrap_or(self.store.settings.audio_only);
+        self.audio_only_video = audio_only.then(|| video_id.clone());
+        let s = &self.store.settings;
+        let audio_track = self.audio_choice.as_ref().filter(|(v, _)| *v == video_id).map(|(_, t)| t.clone());
+        let audio_language = (!s.audio_language.is_empty()).then(|| s.audio_language.clone());
+        // A quality the connection could not carry for this video stays off (until another
+        // video plays).
+        let cap = self.quality_cap.as_ref().filter(|(v, _)| *v == video_id).map_or(u32::MAX, |(_, h)| *h);
+        if cap == u32::MAX {
+            self.quality_cap = None;
+        }
+        // A quality chosen for this video in the player's menu stands in for the setting.
+        let pick = self.quality_pick.as_ref().filter(|(v, _)| *v == video_id).map(|(_, h)| *h);
+        if pick.is_none() {
+            self.quality_pick = None;
+        }
+        let max_height = pick.unwrap_or(s.max_height as u32).min(cap);
+        let prefs = yt_core::streams::Prefs { min_height: (s.min_height as u64).min(max_height as u64), max_height: max_height as u64, codec: "avc1", audio_track, audio_language, audio_only };
+        let extras = crate::player::ExtrasPrefs {
+            subtitles: s.subtitles,
+            language: s.subtitle_language.clone(),
+            auto_translate: s.subtitle_auto_translate,
+            sponsorblock: s.sponsorblock,
+            // Categories acted on, and those whose markers are shown.
+            categories: yt_core::ext::sponsorblock::Category::ALL
+                .iter()
+                .filter(|c| sb_action(s, c) != crate::settings::SbAction::Off || (s.sb_markers && !s.sb_marker_hidden.iter().any(|h| h == c.as_str())))
+                .cloned()
+                .collect(),
+            dislikes: s.return_dislikes,
+            channel_subtitles: s.subtitles_per_channel,
+            history: self.history_for(&video_id),
+            playlist: playlist.clone(),
+        };
+        self.sb = yt_core::ext::sponsorblock::SkipTracker::new(!s.sb_skip_once);
+        self.sb.min_duration_ms = s.sb_min_segment_ms as u64;
+        self.sb_offer = None;
+        self.highlight_for.clear();
+        let memory = yt_core::memory::PlayerMemory::load();
+        let channel = self.store.card_channel(&video_id);
+        // Without a card (the autoplay pick, a phone's video) the channel's speed is
+        // applied once the video's channel is known (`late_channel_speed`).
+        self.channel_speed_for = if channel.is_some() { video_id.clone() } else { String::new() };
+        let reload = self.restart_rate.take().filter(|(v, _)| *v == video_id).map(|(_, r)| r);
+        let speed = crate::playback_rules::start_speed(s.remember_speed, s.speed, channel.as_deref(), &s.speed_by_channel, memory.video_speed.peek(&video_id).copied(), reload);
+        self.pending_rate = (!crate::playback_rules::is_normal(speed)).then_some(speed);
+        self.current_playlist = playlist.clone();
+        // Resume: not for short videos (under 5 minutes) or live streams unless allowed.
+        let stored = memory.positions.peek(&video_id).map(|p| (p.secs, p.duration, p.done));
+        let rules = crate::playback_rules::Resume { enabled: s.resume_playback, short_videos: s.resume_short_videos, live: s.resume_live };
+        let asked = self.pending_start.take().filter(|(v, _)| *v == video_id).map(|(_, ms)| ms);
+        let card_secs = self.store.card_duration_ms(&video_id).map(|ms| ms / 1000);
+        let start = crate::playback_rules::resume_start(rules, asked, stored, card_secs, self.store.card_is_live(&video_id), self.store.resume_point(&video_id));
+        #[cfg(not(windows))]
+        {
+            let codec = match s.codec {
+                crate::settings::Codec::Avc => crate::feed::VideoCodec::H264,
+                crate::settings::Codec::Vp9 => crate::feed::VideoCodec::Vp9,
+                crate::settings::Codec::Av1 => crate::feed::VideoCodec::Av1,
+            };
+            let mut fp = crate::feed::Prefs::new(max_height, codec);
+            fp.allow_hdr = s.hdr;
+            fp.keep_live = s.keep_live;
+            fp.audio_only = audio_only;
+            fp.audio_track = prefs.audio_track.clone();
+            fp.audio_language = prefs.audio_language.clone();
+            self.player.feed_prefs = Some(fp);
+            // A speed other than 1x on a TV whose engine B refused one: the system player.
+            self.player.prefer_feed = s.engine == "auto" && !(self.feed_no_rate && (speed - 1.0).abs() > 0.01);
+            self.player.same_volume = s.same_volume;
+        }
+        self.player.start(video_id, self.session.clone(), prefs, extras, start);
+        // The new session's window is full screen: a rect in force (comments beside the video) is
+        // placed again on the next frame.
+        self.video_applied = [0, 0, 1920, 1080];
+    }
+
+    /// Remembers where the playing video is, for resuming it and for its card's progress.
+    fn save_position(&mut self) {
+        let v = &self.player_view;
+        // Only a video that really played reports where it is (a BACK while resolving would
+        // otherwise store 0 over the resume point).
+        // An engine B seek (Loading meanwhile) still counts as played; a resume seek still
+        // on its way on engine A does not (its position is the start's 0:00).
+        let played = (matches!(v.phase, crate::player::Phase::Playing | crate::player::Phase::Paused | crate::player::Phase::Ended)
+            || self.played.as_deref() == Some(v.video_id.as_str()))
+            && !self.player.status.lock().unwrap().start_seek_pending();
+        if crate::playback_rules::keeps_position(&v.video_id, v.duration_ms, played, v.live, self.store.settings.resume_live, self.history_for(&v.video_id)) {
+            let mut m = yt_core::memory::PlayerMemory::load();
+            m.set_position(&v.video_id, v.position_ms / 1000, v.duration_ms / 1000);
+            // Its card, for "Continue watching": the one it was started from, or one
+            // made from what the player knows (an autoplay pick, a phone's video).
+            let card = self.store.feeds.values().flat_map(|f| f.cards.iter()).find(|c| c.video_id() == Some(v.video_id.as_str())).map(|c| c.item.clone());
+            m.remember_video(&card.unwrap_or_else(|| player_card(v)));
+            let _ = m.save();
+            // Cards show how far it was watched, and Home's row has it first.
+            self.store.resume = m;
+            self.store.refresh_local_progress(Some(&v.video_id));
+        }
+    }
+
+    /// Ends the playback, its position saved.
+    pub fn stop_video(&mut self) {
+        self.save_position();
+        self.player.stop();
+        self.restore_global_subtitles();
+        // The next video starts within a moment; if none does, the viewer left the player.
+        self.stopped_ms = Some(self.now_ms);
+    }
+
+    /// The playlist goes on from `video` once the "Play next" videos are done.
+    fn queue_resume(&mut self, video: String) {
+        if let Some(q) = self.store.play_queue.as_mut().filter(|q| q.contains(&video)) {
+            q.resume_after = Some(video);
+        }
+    }
+
+    /// The queue's play order becomes `order` (a shuffle started or went round again).
+    fn set_queue_order(&mut self, order: Vec<usize>) {
+        let (v, seed) = (self.player_view.video_id.clone(), crate::play_queue::seed(self.now_ms));
+        if let Some(q) = &mut self.store.play_queue {
+            q.set_order(order, &v, seed);
+        }
+    }
 }
 
 /// The configured action for a SponsorBlock category.
@@ -2406,136 +2559,12 @@ impl Rig<YtHost> for AppRig {
                     self.pending_private = Some(video_id);
                 }
             }
-            YtFx::Play { video_id, playlist } => {
-                crate::log(&format!("play {video_id} (playlist {playlist:?})"));
-                self.queue_from = Some(from);
-                self.stopped_ms = None;
-                // The playlist panel of this playback is looked at afresh (the same video may come
-                // back with its playlist after the queue ended).
-                self.queue_panel_for.clear();
-                // A playlist video plays again: a "Play next" video that cut in is over.
-                if let Some(q) = self.store.play_queue.as_mut().filter(|q| q.contains(&video_id)) {
-                    q.resume_after = None;
-                }
-                // One pipeline at a time: a card's preview is unloaded before the player loads.
-                crate::preview::stop();
-                // A queued video leaves "Play next" once it plays, however it was started.
-                let queued = self.store.play_next.len();
-                self.store.play_next.retain(|v| v.video_id != video_id);
-                if self.store.play_next.len() != queued {
-                    self.play_next_changed();
-                }
-                // Without history: asked for this video, or the same playback starting again
-                // (repeat, another audio track).
-                let again = self.player_view.video_id == video_id && self.player_view.phase != Phase::Idle;
-                if self.pending_private.take().as_deref() == Some(video_id.as_str()) {
-                    self.private_video = Some(video_id.clone());
-                } else if !again {
-                    self.private_video = None;
-                }
-                let audio_only = self.audio_only_pick.unwrap_or(self.store.settings.audio_only);
-                self.audio_only_video = audio_only.then(|| video_id.clone());
-                let s = &self.store.settings;
-                let audio_track = self.audio_choice.as_ref().filter(|(v, _)| *v == video_id).map(|(_, t)| t.clone());
-                let audio_language = (!s.audio_language.is_empty()).then(|| s.audio_language.clone());
-                // A quality the connection could not carry for this video stays off (until another
-                // video plays).
-                let cap = self.quality_cap.as_ref().filter(|(v, _)| *v == video_id).map_or(u32::MAX, |(_, h)| *h);
-                if cap == u32::MAX {
-                    self.quality_cap = None;
-                }
-                // A quality chosen for this video in the player's menu stands in for the setting.
-                let pick = self.quality_pick.as_ref().filter(|(v, _)| *v == video_id).map(|(_, h)| *h);
-                if pick.is_none() {
-                    self.quality_pick = None;
-                }
-                let max_height = pick.unwrap_or(s.max_height as u32).min(cap);
-                let prefs = yt_core::streams::Prefs { min_height: (s.min_height as u64).min(max_height as u64), max_height: max_height as u64, codec: "avc1", audio_track, audio_language, audio_only };
-                let extras = crate::player::ExtrasPrefs {
-                    subtitles: s.subtitles,
-                    language: s.subtitle_language.clone(),
-                    auto_translate: s.subtitle_auto_translate,
-                    sponsorblock: s.sponsorblock,
-                    // Categories acted on, and those whose markers are shown.
-                    categories: yt_core::ext::sponsorblock::Category::ALL
-                        .iter()
-                        .filter(|c| sb_action(s, c) != crate::settings::SbAction::Off || (s.sb_markers && !s.sb_marker_hidden.iter().any(|h| h == c.as_str())))
-                        .cloned()
-                        .collect(),
-                    dislikes: s.return_dislikes,
-                    channel_subtitles: s.subtitles_per_channel,
-                    history: self.history_for(&video_id),
-                    playlist: playlist.clone(),
-                };
-                self.sb = yt_core::ext::sponsorblock::SkipTracker::new(!s.sb_skip_once);
-                self.sb.min_duration_ms = s.sb_min_segment_ms as u64;
-                self.sb_offer = None;
-                self.highlight_for.clear();
-                let memory = yt_core::memory::PlayerMemory::load();
-                let channel = self.store.card_channel(&video_id);
-                // Without a card (the autoplay pick, a phone's video) the channel's speed is
-                // applied once the video's channel is known (`late_channel_speed`).
-                self.channel_speed_for = if channel.is_some() { video_id.clone() } else { String::new() };
-                let reload = self.restart_rate.take().filter(|(v, _)| *v == video_id).map(|(_, r)| r);
-                let speed = crate::playback_rules::start_speed(s.remember_speed, s.speed, channel.as_deref(), &s.speed_by_channel, memory.video_speed.peek(&video_id).copied(), reload);
-                self.pending_rate = (!crate::playback_rules::is_normal(speed)).then_some(speed);
-                self.current_playlist = playlist.clone();
-                // Resume: not for short videos (under 5 minutes) or live streams unless allowed.
-                let stored = memory.positions.peek(&video_id).map(|p| (p.secs, p.duration, p.done));
-                let rules = crate::playback_rules::Resume { enabled: s.resume_playback, short_videos: s.resume_short_videos, live: s.resume_live };
-                let asked = self.pending_start.take().filter(|(v, _)| *v == video_id).map(|(_, ms)| ms);
-                let card_secs = self.store.card_duration_ms(&video_id).map(|ms| ms / 1000);
-                let start = crate::playback_rules::resume_start(rules, asked, stored, card_secs, self.store.card_is_live(&video_id), self.store.resume_point(&video_id));
-                #[cfg(not(windows))]
-                {
-                    let codec = match s.codec {
-                        crate::settings::Codec::Avc => crate::feed::VideoCodec::H264,
-                        crate::settings::Codec::Vp9 => crate::feed::VideoCodec::Vp9,
-                        crate::settings::Codec::Av1 => crate::feed::VideoCodec::Av1,
-                    };
-                    let mut fp = crate::feed::Prefs::new(max_height, codec);
-                    fp.allow_hdr = s.hdr;
-                    fp.keep_live = s.keep_live;
-                    fp.audio_only = audio_only;
-                    fp.audio_track = prefs.audio_track.clone();
-                    fp.audio_language = prefs.audio_language.clone();
-                    self.player.feed_prefs = Some(fp);
-                    // A speed other than 1x on a TV whose engine B refused one: the system player.
-                    self.player.prefer_feed = s.engine == "auto" && !(self.feed_no_rate && (speed - 1.0).abs() > 0.01);
-                    self.player.same_volume = s.same_volume;
-                }
-                self.player.start(video_id, self.session.clone(), prefs, extras, start);
-            }
+            YtFx::Play { video_id, playlist } => self.start_video(from, video_id, playlist),
             YtFx::Replay { video_id, playlist } => {
                 self.pending_start = Some((video_id.clone(), 0));
-                self.app_fx(from, YtFx::Play { video_id, playlist }, _p, _out);
+                self.start_video(from, video_id, playlist);
             }
-            YtFx::Stop => {
-                let v = &self.player_view;
-                // Only a video that really played reports where it is (a BACK while resolving would
-                // otherwise store 0 over the resume point).
-                // An engine B seek (Loading meanwhile) still counts as played; a resume seek still
-                // on its way on engine A does not (its position is the start's 0:00).
-                let played = (matches!(v.phase, crate::player::Phase::Playing | crate::player::Phase::Paused | crate::player::Phase::Ended)
-                    || self.played.as_deref() == Some(v.video_id.as_str()))
-                    && !self.player.status.lock().unwrap().start_seek_pending();
-                if crate::playback_rules::keeps_position(&v.video_id, v.duration_ms, played, v.live, self.store.settings.resume_live, self.history_for(&v.video_id)) {
-                    let mut m = yt_core::memory::PlayerMemory::load();
-                    m.set_position(&v.video_id, v.position_ms / 1000, v.duration_ms / 1000);
-                    // Its card, for "Continue watching": the one it was started from, or one
-                    // made from what the player knows (an autoplay pick, a phone's video).
-                    let card = self.store.feeds.values().flat_map(|f| f.cards.iter()).find(|c| c.video_id() == Some(v.video_id.as_str())).map(|c| c.item.clone());
-                    m.remember_video(&card.unwrap_or_else(|| player_card(v)));
-                    let _ = m.save();
-                    // Cards show how far it was watched, and Home's row has it first.
-                    self.store.resume = m;
-                    self.store.refresh_local_progress(Some(&v.video_id));
-                }
-                self.player.stop();
-                self.restore_global_subtitles();
-                // The next video starts within a moment; if none does, the viewer left the player.
-                self.stopped_ms = Some(self.now_ms);
-            }
+            YtFx::Stop => self.stop_video(),
             YtFx::SetSleep(mins) => {
                 self.store.sleep = (mins > 0).then(|| crate::store::SleepTimer::start(mins, self.now_ms));
             }
@@ -2544,7 +2573,8 @@ impl Rig<YtHost> for AppRig {
             YtFx::TogglePause | YtFx::OkInPlayer if self.player_view.phase == Phase::Ended && !self.player_view.video_id.is_empty() => {
                 let video_id = self.player_view.video_id.clone();
                 let playlist = self.current_playlist.clone();
-                self.app_fx(from, YtFx::Replay { video_id, playlist }, _p, _out);
+                self.pending_start = Some((video_id.clone(), 0));
+                self.start_video(from, video_id, playlist);
             }
             YtFx::TogglePause => self.player.toggle_pause(),
             YtFx::OkInPlayer => {
@@ -2572,7 +2602,7 @@ impl Rig<YtHost> for AppRig {
                     self.pending_start = Some((v.clone(), self.player_view.position_ms));
                     // Restart this video at the chosen quality at the same position.
                     let playlist = self.current_playlist.clone();
-                    self.app_fx(from, YtFx::Play { video_id: v, playlist }, _p, _out);
+                    self.start_video(from, v, playlist);
                 }
             }
             YtFx::SetAudioTrack(t) => {
@@ -2586,7 +2616,7 @@ impl Rig<YtHost> for AppRig {
                     self.pending_start = Some((v.clone(), self.player_view.position_ms));
                     // Restart this video with the new audio track at the same position.
                     let playlist = self.current_playlist.clone();
-                    self.app_fx(from, YtFx::Play { video_id: v, playlist }, _p, _out);
+                    self.start_video(from, v, playlist);
                 }
             }
             YtFx::SetAudioOnly(on) => {
@@ -2599,7 +2629,7 @@ impl Rig<YtHost> for AppRig {
                     self.pending_start = Some((v.clone(), self.player_view.position_ms));
                     // Restart this video with or without its picture at the same position.
                     let playlist = self.current_playlist.clone();
-                    self.app_fx(from, YtFx::Play { video_id: v, playlist }, _p, _out);
+                    self.start_video(from, v, playlist);
                 }
             }
             YtFx::SetZoom(z) => self.player.set_zoom(z),
@@ -2951,17 +2981,8 @@ impl Rig<YtHost> for AppRig {
                 let label = format!("{}: {}", crate::i18n::tr("Shuffle"), crate::i18n::tr(if on { "On" } else { "Off" }));
                 self.store.toast(label, self.now_ms);
             }
-            YtFx::QueueResume(video) => {
-                if let Some(q) = self.store.play_queue.as_mut().filter(|q| q.contains(&video)) {
-                    q.resume_after = Some(video);
-                }
-            }
-            YtFx::SetQueueOrder(order) => {
-                let (v, seed) = (self.player_view.video_id.clone(), crate::play_queue::seed(self.now_ms));
-                if let Some(q) = &mut self.store.play_queue {
-                    q.set_order(order, &v, seed);
-                }
-            }
+            YtFx::QueueResume(video) => self.queue_resume(video),
+            YtFx::SetQueueOrder(order) => self.set_queue_order(order),
             YtFx::Local(op) => {
                 if let Some(m) = self.local_op(op) {
                     self.store.toast(m, self.now_ms);

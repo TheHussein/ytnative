@@ -328,6 +328,44 @@ fn go_to(video_id: String, playlist: Option<String>, fx: &mut Effects<'_, YtHost
     fx.push(Fx::Nav(NavOp::Replace(YtArg::Player { video_id, playlist })));
 }
 
+/// `id` starts playing: it joins the videos played in this run, unless it is the newest of them.
+pub(crate) fn note_played(id: &str) {
+    PLAYED.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.last().map(String::as_str) != Some(id) {
+            h.push(id.to_string());
+            if h.len() > 100 {
+                h.remove(0);
+            }
+        }
+    });
+}
+
+/// What follows `current` in playback mode `mode` (`next_up`), from what the store and the
+/// player know. No screen is needed to ask.
+pub(crate) fn end_action(store: &crate::store::Store, player: &crate::host::PlayerView, current: &str, mode: PlaybackMode, loop_short: bool, now_ms: u32) -> crate::next_up::EndAction {
+    let play_next: Vec<String> = store.play_next.iter().map(|v| v.video_id.clone()).collect();
+    let w = player.extras.watch.as_ref();
+    let yt_items: Option<(String, Vec<String>)> = w.and_then(|w| w.playlist.as_ref()).map(|pl| (pl.id.clone(), pl.items.iter().map(|i| i.id.clone()).collect()));
+    let c = crate::next_up::EndContext {
+        current,
+        mode,
+        loop_short,
+        play_next: &play_next,
+        queue: store.play_queue.as_ref(),
+        yt_playlist: yt_items.as_ref().map(|(id, v)| (id.as_str(), v.as_slice())),
+        autoplay: w.and_then(autoplay_pick),
+    };
+    crate::next_up::on_ended(&c, crate::play_queue::seed(now_ms))
+}
+
+/// `current` ended: what comes next, per the playback mode and "loop Shorts" of the settings.
+pub(crate) fn end_of_video(store: &crate::store::Store, player: &crate::host::PlayerView, current: &str, now_ms: u32) -> crate::next_up::EndAction {
+    let s = &store.settings;
+    let loop_short = s.loop_shorts && store.play_queue.as_ref().is_some_and(|q| q.shorts && q.contains(current));
+    end_action(store, player, current, s.playback_mode, loop_short, now_ms)
+}
+
 impl PlayerScreen {
     /// Next: in a playlist, its next video as the playback mode orders it; else YouTube's up-next
     /// video, else the next one in the opened list.
@@ -398,20 +436,7 @@ impl PlayerScreen {
 
     /// What follows this video in playback mode `mode` (`next_up`).
     fn decide(&self, cx: &Cx<'_, YtHost>, mode: PlaybackMode, loop_short: bool) -> crate::next_up::EndAction {
-        let store = cx.views.store;
-        let play_next: Vec<String> = store.play_next.iter().map(|v| v.video_id.clone()).collect();
-        let w = cx.views.player.extras.watch.as_ref();
-        let yt_items: Option<(String, Vec<String>)> = w.and_then(|w| w.playlist.as_ref()).map(|pl| (pl.id.clone(), pl.items.iter().map(|i| i.id.clone()).collect()));
-        let c = crate::next_up::EndContext {
-            current: &self.video_id,
-            mode,
-            loop_short,
-            play_next: &play_next,
-            queue: store.play_queue.as_ref(),
-            yt_playlist: yt_items.as_ref().map(|(id, v)| (id.as_str(), v.as_slice())),
-            autoplay: w.and_then(autoplay_pick),
-        };
-        crate::next_up::on_ended(&c, crate::play_queue::seed(cx.views.now_ms))
+        end_action(cx.views.store, cx.views.player, &self.video_id, mode, loop_short, cx.views.now_ms)
     }
 
     /// Carries out a decision of [`PlayerScreen::decide`] other than staying.
@@ -436,10 +461,7 @@ impl PlayerScreen {
 
     /// The video ended: what comes next, per the playback mode.
     fn on_ended(&mut self, cx: &Cx<'_, YtHost>, fx: &mut Effects<'_, YtHost>) {
-        let store = cx.views.store;
-        let s = &store.settings;
-        let loop_short = s.loop_shorts && store.play_queue.as_ref().is_some_and(|q| q.shorts && q.contains(&self.video_id));
-        match self.decide(cx, s.playback_mode, loop_short) {
+        match end_of_video(cx.views.store, cx.views.player, &self.video_id, cx.views.now_ms) {
             crate::next_up::EndAction::Stay => self.show_hud(cx, fx),
             a => self.carry_out(a, fx),
         }
@@ -661,15 +683,7 @@ impl Machine<YtHost> for PlayerScreen {
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, YtHost>, fx: &mut Effects<'_, YtHost>) -> Handled {
         match ev {
             ScreenEvent::Mount => {
-                PLAYED.with(|h| {
-                    let mut h = h.borrow_mut();
-                    if h.last() != Some(&self.video_id) {
-                        h.push(self.video_id.clone());
-                        if h.len() > 100 {
-                            h.remove(0);
-                        }
-                    }
-                });
+                note_played(&self.video_id);
                 fx.push(Fx::App(YtFx::Play { video_id: self.video_id.clone(), playlist: self.playlist.clone() }));
                 self.show_hud(cx, fx);
                 if yt_style(cx) {
@@ -2103,6 +2117,32 @@ fn fit_byline(
         v = None;
     }
     (v, a, sb)
+}
+
+#[cfg(test)]
+mod end_tests {
+    use crate::next_up::{on_ended, EndAction, EndContext};
+    use crate::settings::{PlaybackMode, Settings};
+
+    #[test]
+    fn the_end_decision_is_next_ups_on_what_the_store_and_player_hold() {
+        // Nothing queued, no list, no watch page: the decision is the mode's own.
+        let store = crate::store::Store::new(Settings::default());
+        let player = crate::host::PlayerView::default();
+        for mode in [PlaybackMode::PlayNext, PlaybackMode::RepeatOne, PlaybackMode::PauseEach, PlaybackMode::CloseEach, PlaybackMode::ListOnce, PlaybackMode::Shuffle] {
+            for loop_short in [false, true] {
+                let c = EndContext { current: "a", mode, loop_short, play_next: &[], queue: None, yt_playlist: None, autoplay: None };
+                assert_eq!(super::end_action(&store, &player, "a", mode, loop_short, 7), on_ended(&c, crate::play_queue::seed(7)), "{mode:?}");
+            }
+        }
+        // The settings' mode, and no Short to loop without a Shorts list.
+        assert_eq!(super::end_of_video(&store, &player, "a", 7), super::end_action(&store, &player, "a", store.settings.playback_mode, false, 7));
+        let mut store = store;
+        store.settings.playback_mode = PlaybackMode::RepeatOne;
+        assert_eq!(super::end_of_video(&store, &player, "a", 7), EndAction::Replay);
+        store.settings.playback_mode = PlaybackMode::CloseEach;
+        assert_eq!(super::end_of_video(&store, &player, "a", 7), EndAction::Close);
+    }
 }
 
 #[cfg(test)]

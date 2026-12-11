@@ -26,15 +26,25 @@ static VIDEO_WINDOWS: AtomicI32 = AtomicI32::new(0);
 /// opened over a video, and stays the choice everywhere else (#49, webOS 6.5).
 static CRASHED_OVER_VIDEO: AtomicBool = AtomicBool::new(false);
 
+/// A video plays in the mini player's window (the host says so): a video window is open under
+/// every page then, Search included, so Search keeps ytnative's keys (#49).
+static MINI: AtomicBool = AtomicBool::new(false);
+
 /// Search uses the TV's keyboard alone (on the TV, unless it never came up). The simulator keeps
 /// ytnative's keys, and so do the tests on every host (as on Windows, where CI runs them).
 pub fn exclusive() -> bool {
     cfg!(not(windows)) && !cfg!(test) && may_open() && !MISSING.load(Ordering::SeqCst)
 }
 
-/// The TV's keyboard may be opened now: the setting, and not over a video where it crashed.
+/// The TV's keyboard may be opened now: the setting, not over a video where it crashed, and
+/// never beside the mini player.
 pub fn may_open() -> bool {
-    wanted() && !(CRASHED_OVER_VIDEO.load(Ordering::SeqCst) && video_open())
+    wanted() && !MINI.load(Ordering::SeqCst) && !(CRASHED_OVER_VIDEO.load(Ordering::SeqCst) && video_open())
+}
+
+/// The mini player is up (`true`) or gone (host).
+pub fn set_mini(on: bool) {
+    MINI.store(on, Ordering::SeqCst);
 }
 
 /// An SDL exported window was created (`true`) or destroyed.

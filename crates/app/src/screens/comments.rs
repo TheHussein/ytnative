@@ -199,10 +199,11 @@ impl CommentsScreen {
     }
 }
 
-/// A video is up in the player (the page under this panel): not idle, not failed.
+/// A video is up in the player (the page under this panel): not idle, not failed, and not in the
+/// mini player's window (the page under the panel is a list then, and the window stays put).
 fn over_player(cx: &Cx<'_, YtHost>) -> bool {
     let st = cx.views.player;
-    !st.video_id.is_empty() && !matches!(st.phase, crate::player::Phase::Idle | crate::player::Phase::Failed(_))
+    !st.video_id.is_empty() && !matches!(st.phase, crate::player::Phase::Idle | crate::player::Phase::Failed(_)) && st.mini.is_none()
 }
 
 impl Machine<YtHost> for CommentsScreen {

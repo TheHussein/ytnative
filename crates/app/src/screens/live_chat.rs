@@ -187,7 +187,8 @@ impl Machine<YtHost> for LiveChatScreen {
                     fx.push(Fx::App(YtFx::LiveChat(Some((video_id, token)))));
                 }
                 let st = cx.views.player;
-                if !st.video_id.is_empty() && !matches!(st.phase, crate::player::Phase::Idle | crate::player::Phase::Failed(_)) {
+                // Not beside the mini player: its window stays where it is.
+                if !st.video_id.is_empty() && !matches!(st.phase, crate::player::Phase::Idle | crate::player::Phase::Failed(_)) && st.mini.is_none() {
                     self.released = false;
                     fx.push(Fx::App(YtFx::VideoRect(Some(VIDEO))));
                     ui::COMMENTS_OPEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

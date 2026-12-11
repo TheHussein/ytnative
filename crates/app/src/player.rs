@@ -155,6 +155,9 @@ pub struct Status {
     /// The video plays as sound alone (`audio_only.rs`): the screen stays black. Filled in by the
     /// host, like `quality_pick`.
     pub audio_only: bool,
+    /// The video plays in the mini player's window, at this rectangle of the canvas, and no
+    /// player page owns it. Filled in by the host, like `quality_pick`.
+    pub mini: Option<[f32; 4]>,
     /// What the "Video details" panel shows: the formats played, the buffer, the connection speed.
     pub details: crate::video_details::Details,
     /// How much louder than YouTube's reference level the played audio is, in decibels (`None`:

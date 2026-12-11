@@ -49,6 +49,14 @@ pub fn nearest_corner(cx: f32, cy: f32) -> u8 {
     (cx >= FULL[2] / 2.) as u8 | ((cy >= FULL[3] / 2.) as u8) << 1
 }
 
+/// Leaving the player keeps its video playing in the window: the setting is on, the TV can place
+/// the picture (`available`), a playback exists (`active`) and has a picture to show (`watching`:
+/// playing or paused, or loading again after it played). Anything else ends the playback, as
+/// leaving the player always did.
+pub fn minimizes(setting: bool, available: bool, active: bool, watching: bool) -> bool {
+    setting && available && active && watching
+}
+
 /// What a screen's request to play a video means while a mini player may be up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnPlay {
@@ -207,6 +215,15 @@ impl Default for Mini {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_the_player_minimises_only_a_video_with_a_picture() {
+        assert!(minimizes(true, true, true, true));
+        assert!(!minimizes(false, true, true, true), "the setting is off");
+        assert!(!minimizes(true, false, true, true), "webOS 4: the picture cannot be placed");
+        assert!(!minimizes(true, true, false, true), "no playback");
+        assert!(!minimizes(true, true, true, false), "still resolving, ended or failed");
+    }
 
     #[test]
     fn every_window_is_on_screen_and_16_9() {

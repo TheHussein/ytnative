@@ -31,6 +31,9 @@ const WCODE_PLAYPAUSE: u32 = 261;
 const WCODE_FF: u32 = 451;
 const WCODE_RW: u32 = 452;
 pub(crate) const WCODE_STOP: [u32; 3] = [120, 260, 413];
+/// The page leaves within this long of the BACK that asked for the mini player (the page
+/// transition takes a few frames; a slow frame must not turn the BACK into a Stop).
+const MINIMIZE_WITHIN_MS: u32 = 1500;
 const WCODE_CH_UP: u32 = 300;
 const WCODE_CH_DOWN: u32 = 301;
 
@@ -54,6 +57,11 @@ pub struct PlayerScreen {
     /// operation would act on that page, not on the player (a Replace swapped the Info page out
     /// and left this player running under the next one), so the end waits until it is uncovered.
     covered: bool,
+    /// BACK left the player at this time (ms) with the mini player available: an Unmount that
+    /// follows within a moment hands the video to it instead of stopping. A time, not a flag:
+    /// the page goes a few frames after the key, and a mark that outlived a BACK that led
+    /// nowhere must not turn a later Stop into a mini player.
+    minimize_at: Option<u32>,
     /// Show the storyboard preview until this time (ms, views.now_ms clock).
     preview_until: u32,
     /// "Confirm seeking with OK": where OK will jump (ms).
@@ -113,6 +121,7 @@ impl PlayerScreen {
             hud: true,
             ended_handled: false,
             covered: false,
+            minimize_at: None,
             preview_until: 0,
             seek_target: None,
             pointer: None,
@@ -703,16 +712,31 @@ impl Machine<YtHost> for PlayerScreen {
                 Handled::Yes
             }
             ScreenEvent::Unmount => {
-                fx.push(Fx::App(YtFx::Stop));
+                // Left with BACK: the video goes on in the mini player (the host stops it
+                // instead if it cannot). Left any other way: it stops.
+                let minimize = self.minimize_at.take().is_some_and(|t| cx.views.now_ms.wrapping_sub(t) < MINIMIZE_WITHIN_MS);
+                fx.push(Fx::App(if minimize { YtFx::Minimize } else { YtFx::Stop }));
                 ui::set_player_dim(0, false);
                 Handled::Yes
             }
             ScreenEvent::Cover => {
                 self.covered = true;
+                self.minimize_at = None;
                 Handled::No
             }
             ScreenEvent::Uncover => {
                 self.covered = false;
+                // A page opened over this player started a video that now plays in the mini
+                // player. The same video: this player takes it back, full screen. Another one:
+                // this page is stale and goes (BACK must not change what plays); its Stop is
+                // ignored while the mini player is up.
+                if cx.views.player.mini.is_some() {
+                    if cx.views.player.video_id != self.video_id {
+                        fx.push(Fx::Nav(NavOp::Pop));
+                        return Handled::Yes;
+                    }
+                    fx.push(Fx::App(YtFx::Play { video_id: self.video_id.clone(), playlist: self.playlist.clone() }));
+                }
                 // Back from a menu (keys pressed there): the video details show again, the
                 // dimming timeout starts over.
                 self.last_key_ms = cx.views.now_ms;
@@ -1069,12 +1093,15 @@ impl Machine<YtHost> for PlayerScreen {
                     (Key::Back, _) => {
                         // BACK hides the controls while playing or paused (a paused video too).
                         let watching = matches!(cx.views.player.phase, Phase::Playing | Phase::Paused);
+                        // With the mini player the video goes on after BACK, so nothing is lost
+                        // by leaving at once: no second BACK is asked for.
+                        let mini = cx.views.store.settings.mini_player && crate::mini::available();
                         if self.hud && watching {
                             self.hud = false;
                             self.osd_sel = None;
                             fx.invalidate(plx_machine::present::Provenance::Input);
                             Handled::Yes
-                        } else if watching && cx.views.store.settings.double_back_exit {
+                        } else if watching && cx.views.store.settings.double_back_exit && !mini {
                             // Leave only with a second BACK within two seconds.
                             let now = cx.views.now_ms;
                             if self.back_armed.take().is_some_and(|t| now.wrapping_sub(t) < 2000) {
@@ -1087,10 +1114,13 @@ impl Machine<YtHost> for PlayerScreen {
                                 Handled::Yes
                             }
                         } else {
+                            self.minimize_at = mini.then_some(cx.views.now_ms);
                             Handled::No
                         }
                     }
                     (_, w) if WCODE_STOP.contains(&w) => {
+                        // STOP stops: the page goes without a mini player.
+                        self.minimize_at = None;
                         fx.push(Fx::Nav(NavOp::Pop));
                         Handled::Yes
                     }

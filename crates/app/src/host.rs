@@ -282,6 +282,9 @@ pub enum YtFx {
     /// Play `video_id` again from the start (Repeat one).
     Replay { video_id: String, playlist: Option<String> },
     Stop,
+    /// The player page leaves with BACK: its video goes on in the mini player's window, or stops
+    /// where that cannot be (the setting, webOS 4, nothing on screen yet).
+    Minimize,
     /// The sleep timer: this many minutes from now (0: off). See `store::SleepTimer`.
     SetSleep(u32),
     TogglePause,
@@ -478,6 +481,8 @@ pub struct AppRig {
     video_target: [f32; 4],
     video_now: [f32; 4],
     video_applied: [i32; 4],
+    /// The mini player: a video playing in a small window over the lists, owned by no page.
+    pub mini: crate::mini::Mini,
     video_ms: u32,
     /// `settings.subtitles` as last seen, to load captions when they are switched on mid-video.
     subtitles_were: bool,
@@ -627,6 +632,7 @@ impl AppRig {
             video_target: [0.0, 0.0, 1920.0, 1080.0],
             video_now: [0.0, 0.0, 1920.0, 1080.0],
             video_applied: [0, 0, 1920, 1080],
+            mini: Default::default(),
             video_ms: 0,
             subtitles_were: false,
             subtitle_language_was: String::new(),
@@ -1320,6 +1326,23 @@ impl AppRig {
         // per frame while it moves.
         let dt = now_ms.wrapping_sub(self.video_ms).min(100) as f32;
         self.video_ms = now_ms;
+        // The mini player's window eases toward its corner on the canvas, and the picture is
+        // placed where it is: through the "Screen size" viewport, as the hole drawn for it is.
+        if self.mini.on {
+            let to = crate::mini::rect(self.store.settings.mini_corner, self.store.settings.mini_size);
+            if self.mini.now != to {
+                let a = 1.0 - (-dt / 45.0).exp();
+                for i in 0..4 {
+                    self.mini.now[i] += (to[i] - self.mini.now[i]) * a;
+                    if (self.mini.now[i] - to[i]).abs() < 1.0 {
+                        self.mini.now[i] = to[i];
+                    }
+                }
+                crate::ui::animating();
+            }
+            self.video_now = crate::preview::plane_rect(self.mini.now, plx_base::surface::viewport()).map(|v| v as f32);
+            self.video_target = self.video_now;
+        }
         if self.video_now != self.video_target {
             let a = 1.0 - (-dt / 45.0).exp();
             for i in 0..4 {
@@ -1338,6 +1361,7 @@ impl AppRig {
         self.player_view = self.player.status.lock().unwrap().clone();
         self.player_view.quality_pick = self.quality_pick.as_ref().filter(|(v, _)| *v == self.player_view.video_id).map_or(0, |(_, h)| *h);
         self.player_view.audio_only = self.audio_only_video.as_deref().is_some_and(|v| v == self.player_view.video_id);
+        self.player_view.mini = self.mini.on.then_some(self.mini.now);
         // Engine B refused the speed: play this video again on the system player, from here.
         // webOS 4 has no other engine with a video plane (`vplane.rs`): back to normal speed.
         #[cfg(not(windows))]
@@ -1474,6 +1498,7 @@ impl AppRig {
             self.store.sleep = None;
         }
         self.follow_queue();
+        self.mini_ended();
         // Sleep timer (`store::SleepTimer`): ended above when the viewer left the player, else
         // warns, restarts or pauses.
         if let Some(t) = self.store.sleep {
@@ -1957,6 +1982,159 @@ impl AppRig {
 
     pub fn playing(&self) -> bool {
         self.player_view.phase == Phase::Playing
+    }
+
+    /// The mini player comes up or goes, with what follows it everywhere: the view the screens
+    /// read (this frame's already, for a page uncovered by the same BACK) and Search's keyboard.
+    fn set_mini(&mut self, on: bool) {
+        self.mini.on = on;
+        self.mini.focused = false;
+        self.mini.hover = false;
+        self.mini.swallow_up = None;
+        self.mini.ended_handled = false;
+        self.player_view.mini = on.then_some(self.mini.now);
+        crate::textin::set_mini(on);
+    }
+
+    /// The player page left with BACK: its video goes on in the mini player, shrinking from the
+    /// full screen into its corner. Where it cannot, it stops as it always did.
+    fn minimize(&mut self) {
+        let v = &self.player_view;
+        let watching = matches!(v.phase, Phase::Playing | Phase::Paused) || (v.phase == Phase::Loading && self.played.as_deref() == Some(v.video_id.as_str()));
+        if !crate::mini::minimizes(self.store.settings.mini_player, crate::mini::available(), self.player.active(), watching) {
+            self.stop_video();
+            return;
+        }
+        crate::log("mini: on");
+        self.mini.now = crate::mini::FULL;
+        self.mini.touched_ms = self.now_ms;
+        self.mini.scrim = 0.0;
+        self.set_mini(true);
+        // No page is left to answer the queue's loads; they need no answer.
+        self.queue_from = Some(MachineId::Nav);
+    }
+
+    /// A screen asks for `video_id` while the mini player is up. Its own video, still playing:
+    /// the screen takes that playback over, growing back to the full screen (true: nothing is
+    /// started). Anything else: the window's playback ends, its position saved, and the caller
+    /// starts the video asked for, full screen at once.
+    fn mini_adopts(&mut self, from: MachineId, video_id: &str) -> bool {
+        let v = &self.player_view;
+        let asked = self.pending_start.as_ref().is_some_and(|(p, _)| p == video_id) || self.pending_private.as_deref() == Some(video_id);
+        let live = !matches!(v.phase, Phase::Idle | Phase::Ended | Phase::Failed(_));
+        match crate::mini::on_play(self.mini.on, v.video_id == video_id, live, asked) {
+            crate::mini::OnPlay::Fresh => false,
+            crate::mini::OnPlay::Adopt => {
+                crate::log("mini: adopt");
+                self.set_mini(false);
+                self.video_target = crate::mini::FULL;
+                self.queue_from = Some(from);
+                self.stopped_ms = None;
+                true
+            }
+            crate::mini::OnPlay::Replace => {
+                self.save_position();
+                self.restore_global_subtitles();
+                self.set_mini(false);
+                self.video_target = crate::mini::FULL;
+                self.video_now = crate::mini::FULL;
+                false
+            }
+        }
+    }
+
+    /// The mini player closes: its video stops, its position saved.
+    pub fn mini_close(&mut self) {
+        if !self.mini.on {
+            return;
+        }
+        crate::log("mini: close");
+        self.stop_video();
+        self.set_mini(false);
+        // Not eased: the window is gone, and the next video's starts full screen.
+        self.video_target = crate::mini::FULL;
+        self.video_now = crate::mini::FULL;
+    }
+
+    /// The video in the mini player starts again (another engine, after an error or the decoder
+    /// taken back; `pending_start` says where) and stays in the window.
+    #[allow(dead_code)] // the main loop's restarts
+    pub fn mini_restart(&mut self, video_id: String, playlist: Option<String>) {
+        self.stop_video();
+        self.mini.ended_handled = false;
+        self.start_video(MachineId::Nav, video_id, playlist);
+    }
+
+    /// Play / pause on the mini player; on a video that has ended, it plays again.
+    #[allow(dead_code)] // the main loop's keys
+    pub fn mini_toggle_pause(&mut self) {
+        self.mini.touched_ms = self.now_ms;
+        if self.player_view.phase == Phase::Ended && !self.player_view.video_id.is_empty() {
+            let (video_id, playlist) = (self.player_view.video_id.clone(), self.current_playlist.clone());
+            self.pending_start = Some((video_id.clone(), 0));
+            self.start_video(MachineId::Nav, video_id, playlist);
+        } else {
+            self.player.toggle_pause();
+        }
+    }
+
+    /// The player page that takes the mini player's video back to the full screen (its Play is
+    /// answered by adopting the playback).
+    #[allow(dead_code)] // the main loop's keys
+    pub fn mini_expand_arg(&self) -> Option<YtArg> {
+        self.mini.on.then(|| YtArg::Player { video_id: self.player_view.video_id.clone(), playlist: self.current_playlist.clone() })
+    }
+
+    /// The end of the video in the mini player, which no player page is there to act on: the
+    /// next one plays in the window, and where the player page would stay on the last picture
+    /// or close, the window closes (no still frame is left in a corner).
+    fn mini_ended(&mut self) {
+        if !self.mini.on {
+            return;
+        }
+        match &self.player_view.phase {
+            Phase::Ended if !self.mini.ended_handled => {}
+            // An error is retried once from where it stopped (`system_restart`); only one that
+            // stays closes the window.
+            Phase::Failed(_) if self.system_restart.is_none() && self.decoder_restart.is_none() => {
+                self.mini_close();
+                self.store.toast("Can't play this video", self.now_ms);
+                return;
+            }
+            Phase::Ended | Phase::Failed(_) => return,
+            _ => {
+                self.mini.ended_handled = false; // seeking back from the end ends it again later
+                return;
+            }
+        }
+        self.mini.ended_handled = true;
+        use crate::next_up::EndAction;
+        let ended = self.player_view.video_id.clone();
+        let (next, playlist) = match crate::screens::player::end_of_video(&self.store, &self.player_view, &ended, self.now_ms) {
+            EndAction::Replay => {
+                self.pending_start = Some((ended.clone(), 0));
+                let playlist = self.current_playlist.clone();
+                self.start_video(MachineId::Nav, ended, playlist);
+                return;
+            }
+            EndAction::Queued(v) => {
+                self.queue_resume(ended);
+                (v, None)
+            }
+            EndAction::Go(v, pl) => (v, pl),
+            EndAction::Shuffled(order, v, pl) => {
+                self.set_queue_order(order);
+                (v, pl)
+            }
+            EndAction::Stay | EndAction::Close => {
+                self.mini_close();
+                return;
+            }
+        };
+        crate::log(&format!("mini: next {next}"));
+        self.stop_video();
+        crate::screens::player::note_played(&next);
+        self.start_video(MachineId::Nav, next, playlist);
     }
 
     /// Starts `video_id` in the player (`from`: the machine its queue loads answer to).
@@ -2559,12 +2737,20 @@ impl Rig<YtHost> for AppRig {
                     self.pending_private = Some(video_id);
                 }
             }
-            YtFx::Play { video_id, playlist } => self.start_video(from, video_id, playlist),
+            YtFx::Play { video_id, playlist } => {
+                if !self.mini_adopts(from, &video_id) {
+                    self.start_video(from, video_id, playlist);
+                }
+            }
             YtFx::Replay { video_id, playlist } => {
                 self.pending_start = Some((video_id.clone(), 0));
                 self.start_video(from, video_id, playlist);
             }
+            // While the mini player is up no page owns the playback: the Stop of a player page
+            // left behind under other pages (or popped as stale) is not its to send.
+            YtFx::Stop if self.mini.on => {}
             YtFx::Stop => self.stop_video(),
+            YtFx::Minimize => self.minimize(),
             YtFx::SetSleep(mins) => {
                 self.store.sleep = (mins > 0).then(|| crate::store::SleepTimer::start(mins, self.now_ms));
             }
@@ -2633,6 +2819,8 @@ impl Rig<YtHost> for AppRig {
                 }
             }
             YtFx::SetZoom(z) => self.player.set_zoom(z),
+            // The mini player's window is placed by the host alone.
+            YtFx::VideoRect(_) if self.mini.on => {}
             YtFx::VideoRect(r) => self.video_target = r.map_or([0.0, 0.0, 1920.0, 1080.0], |r| r.map(|v| v as f32)),
             YtFx::Suggest(prefix) => {
                 self.spawn(from, "suggest", move |s| Work::Suggestions(with_session(s, |s| s.suggestions(&prefix)).unwrap_or_default()));

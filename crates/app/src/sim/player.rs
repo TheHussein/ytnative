@@ -15,11 +15,14 @@ pub struct Player {
     active: bool,
     /// Bumped on every start/stop; a clock thread exits when it no longer owns the generation.
     generation: Arc<AtomicU64>,
+    /// Where the host last placed the picture (`None`: full screen). Nothing is drawn from it;
+    /// the log line is what a simulator run can check.
+    rect: Option<[i32; 4]>,
 }
 
 impl Player {
     pub fn new() -> Self {
-        Player { status: Default::default(), active: false, generation: Default::default() }
+        Player { status: Default::default(), active: false, generation: Default::default(), rect: None }
     }
 
     /// A playback session exists.
@@ -120,7 +123,13 @@ impl Player {
 
     pub fn tick(&mut self) {}
 
-    pub fn set_video_rect(&mut self, _r: Option<[i32; 4]>) {}
+    pub fn set_video_rect(&mut self, r: Option<[i32; 4]>) {
+        if self.rect != r {
+            self.rect = r;
+            let [x, y, w, h] = r.unwrap_or([0, 0, 1920, 1080]);
+            crate::log(&format!("sim player: video rect {x},{y} {w}x{h}"));
+        }
+    }
 
     pub fn set_zoom(&mut self, zoom: crate::player::Zoom) {
         self.status.lock().unwrap().zoom = zoom;

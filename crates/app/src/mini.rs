@@ -107,6 +107,14 @@ pub fn starts_focused(by_back: bool) -> bool {
     by_back
 }
 
+/// The key clock the page's dimming goes by (`last_key_ms`), as the window comes up at `now`.
+/// The BACK that shrank the video (`by_back`) is a key to it whoever sent it: a phone's is not
+/// counted where the remote's are, and after a long watch without one the page would go black
+/// under a window that has just come up (its buttons unseen, its second BACK only a waking key).
+pub fn key_clock_at_start(by_back: bool, now: u32, last_key_ms: u32) -> u32 {
+    if by_back { now } else { last_key_ms }
+}
+
 /// How long the window keeps the keys without one: less for the focus it came up with
 /// (`first`: no key since) than for one asked for.
 pub fn focus_lapse(first: bool) -> u32 {
@@ -910,6 +918,15 @@ impl Mini {
     pub fn focus_first(&mut self, now: u32) {
         self.focus(now);
         self.first = true;
+    }
+
+    /// The app goes behind another one: the keys go back to the page, however the window got
+    /// them. Its clocks stand still there ([`tick`] is not run), so the time to give them back
+    /// would never come, and a window still holding them at the return would take the viewer's
+    /// first BACK for a close.
+    pub fn goes_behind(&mut self) {
+        self.focused = false;
+        self.first = false;
     }
 
     /// The window has the keys or the pointer: its buttons show. Never otherwise (nothing
@@ -1926,6 +1943,78 @@ mod tests {
         tick(&mut m, 6_001, 5_001, 300_000, 16.);
         assert_eq!(pass(&mut m, false, false, 6_100, vec![k(0, 482, 1), k(0, 482, 0)]), (2, vec![]));
         assert!(m.on);
+    }
+
+    #[test]
+    fn a_window_brought_up_after_a_long_watch_without_a_key_is_not_black() {
+        let black = 300_000;
+        // A phone's BACK after ten minutes of watching: the remote's key clock is that old.
+        let (now, last_key) = (700_000, 100_000);
+        assert_eq!(key_clock_at_start(true, now, last_key), now, "the BACK is a key");
+        assert_eq!(key_clock_at_start(false, now, last_key), last_key, "no key, no waking");
+        // By the old clock the page goes black under the window that has just come up, and the
+        // second BACK only wakes it.
+        let mut m = up();
+        m.focus_first(now);
+        let stale = now - last_key;
+        for i in 1..=60 {
+            tick(&mut m, now + i * 16, stale + i * 16, black, 16.);
+        }
+        assert!(m.black());
+        assert_eq!(remote_alpha(stale), 0.0);
+        let dark = m.black();
+        assert_eq!(pass(&mut m, false, dark, now + 1_000, vec![k(0, 482, 1), k(0, 482, 0)]), (0, vec![]));
+        assert!(closes_paused(m.scrim, stale + 960, black, true), "and a paused one closes at once");
+        // By the clock the BACK set: dimmed as under any window with the keys, the line showing,
+        // BACK closing it.
+        let mut m = up();
+        m.focus_first(now);
+        let from = key_clock_at_start(true, now, last_key);
+        for i in 1..=60 {
+            let at = now + i * 16;
+            tick(&mut m, at, at - from, black, 16.);
+            assert!(!m.black(), "{i}");
+            assert!(!closes_paused(m.scrim, at - from, black, true), "{i}");
+        }
+        assert_eq!((m.scrim, m.remind, m.row), (0.35, 1.0, 1.0));
+        assert_eq!(line_alpha(m.remind, m.chrome, m.black()), 1.0);
+        let dark = m.black();
+        assert_eq!(pass(&mut m, false, dark, now + 1_000, vec![k(0, 482, 1), k(0, 482, 0)]), (0, vec![Do::Close]));
+    }
+
+    #[test]
+    fn behind_another_app_the_window_gives_the_keys_back() {
+        let black = 300_000;
+        // The focus it came up with, and one asked for: neither outlives the time away.
+        for first in [true, false] {
+            let mut m = up();
+            if first { m.focus_first(1_000) } else { m.focus(1_000) }
+            tick(&mut m, 1_016, 16, black, 16.);
+            assert_eq!(m.row, 1.0);
+            // HOME two seconds later; back minutes after (no tick meanwhile), the frame shown
+            // for a moment as the return asks.
+            m.goes_behind();
+            assert!(!m.focused && !m.first);
+            m.touched_ms = 400_000;
+            tick(&mut m, 400_016, 16, black, 16.);
+            assert!(!m.focused && !m.in_use(), "{first}");
+            assert_eq!(m.chrome, 1.0, "the frame shows on the return");
+            assert!(m.row < 1.0, "the buttons go");
+            // BACK and OK are the page's.
+            assert_eq!(pass(&mut m, false, false, 401_000, vec![k(0, 482, 1), k(0, 482, 0)]), (2, vec![]), "{first}");
+            assert_eq!(pass(&mut m, false, false, 401_100, vec![k(13, 0, 1), k(13, 0, 0)]), (2, vec![]), "{first}");
+            assert!(m.on);
+            for i in 2..=40 {
+                tick(&mut m, 400_000 + i * 16, i * 16, black, 16.);
+            }
+            assert_eq!((m.row, m.scrim), (0.0, 0.0));
+        }
+        // Without it the window would hold the keys for another five seconds after the return.
+        let mut m = up();
+        m.focus_first(1_000);
+        m.touched_ms = 400_000;
+        tick(&mut m, 400_016, 16, black, 16.);
+        assert_eq!(pass(&mut m, false, false, 401_000, vec![k(0, 482, 1)]), (0, vec![Do::Close]));
     }
 
     #[test]

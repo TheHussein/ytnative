@@ -2101,9 +2101,12 @@ impl AppRig {
         // The viewer's BACK brought it up (the player's page asks for it on no other leaving):
         // the window has the keys for a few seconds, its buttons showing, and a second BACK
         // closes it. (The first one's release and repeats are no press, and close nothing.)
-        if crate::mini::starts_focused(true) {
+        let by_back = true;
+        if crate::mini::starts_focused(by_back) {
             self.mini.focus_first(self.now_ms);
         }
+        // That BACK is a key to the page's dimming, a phone's included.
+        self.last_key_ms = crate::mini::key_clock_at_start(by_back, self.now_ms, self.last_key_ms);
         // No page is left to answer the queue's loads; they need no answer.
         self.queue_from = Some(MachineId::Nav);
     }
@@ -2168,6 +2171,8 @@ impl AppRig {
         }
         if self.mini.on {
             self.save_position();
+            // Its clocks stand still behind another app: the keys go back to the page now.
+            self.mini.goes_behind();
         }
     }
 

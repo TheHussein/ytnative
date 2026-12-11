@@ -927,6 +927,15 @@ fn main() {
             let r = d.frame_with(&mut rig, tick, inputs, results, &mut NoTap, false);
             perf.step(step_t0.elapsed().as_micros() as u64);
             d.prune(&r.unmounted);
+            // An arrow that ran off the page's end toward the mini player's window: the window
+            // takes the keys (the way to it without a colour button).
+            if let Some(key) = r.stopped_arrow.filter(|_| rig.mini.on && !rig.mini.focused && d.surfaces_up().is_empty()) {
+                if mini::toward(rig.store.settings.mini_corner, key) {
+                    rig.mini.focused = true;
+                    rig.mini.touched_ms = now;
+                    ui::animating();
+                }
+            }
             // Video previews (Settings > Interface): after this pass's navigation, before the draw.
             preview::frame(
                 &preview::Scene {

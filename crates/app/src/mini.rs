@@ -155,7 +155,6 @@ pub fn key(on: bool, focused: bool, surface_up: bool, key: Key, wcode: u32, down
 }
 
 /// An arrow that found nothing to move to points at the window in `corner`: the keys go to it.
-#[allow(dead_code)] // the main loop is not told about such an arrow yet
 pub fn toward(corner: u8, key: Key) -> bool {
     let corner = corner.min(3);
     match key {

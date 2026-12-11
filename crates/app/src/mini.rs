@@ -443,8 +443,9 @@ pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool,
                 if !on {
                     return true;
                 }
-                // A key while the pointer holds the window: the drag ends where it is.
-                if down {
+                // A key while the pointer drags the window: the drag ends where it is. (A press
+                // that has not moved stays: its release is still a click.)
+                if down && m.grab.is_some_and(|g| g.moved) {
                     let_go(m, &mut corner, &mut size, &mut out);
                 }
                 m.hover = false; // a key puts the pointer away
@@ -1096,11 +1097,15 @@ mod tests {
         m.on = false;
         assert_eq!(pass(&mut m, false, false, 0, vec![release(t(0))]), (0, vec![]));
         assert!(m.grab.is_none());
-        // A press that never moved and was never let go opens nothing later.
+        // A press that has not moved is still a click after a key; never let go, the next
+        // press takes its place.
         let mut m = up();
         pass(&mut m, false, false, 0, vec![click(1600., 900., t(0))]);
         assert_eq!(pass(&mut m, false, false, 0, vec![k(81 | ARROW, 0, 1)]), (1, vec![]));
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(900., 500., t(0)), release(t(0))]), (2, vec![]));
         assert!(m.grab.is_none());
+        let mut m = up();
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(1600., 900., t(0)), k(81 | ARROW, 0, 1), release(t(0))]), (1, vec![Do::Expand]));
     }
 
     #[test]

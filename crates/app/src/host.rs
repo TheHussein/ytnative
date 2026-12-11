@@ -1985,6 +1985,13 @@ impl AppRig {
     /// read (this frame's already, for a page uncovered by the same BACK) and Search's keyboard.
     /// A press it took stays its own (`swallow_up`, `press`): the release comes after it went.
     fn set_mini(&mut self, on: bool) {
+        // The window goes with one of its edges held: the size it was dragged to is kept, as
+        // when the edge is let go.
+        if let Some(g) = self.mini.grab.filter(|_| !on) {
+            if (g.corner, g.size) != (self.store.settings.mini_corner, self.store.settings.mini_size) {
+                self.save_settings();
+            }
+        }
         self.mini.on = on;
         self.mini.focused = false;
         self.mini.hover = false;

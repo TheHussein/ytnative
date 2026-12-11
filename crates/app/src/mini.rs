@@ -285,6 +285,61 @@ pub fn restarts_paused(revoked_paused: bool, on: bool, away_paused: bool) -> boo
     revoked_paused && !(on && away_paused)
 }
 
+/// How long a pause that was asked for may take to show in what the player reports (the system
+/// player answers over the TV's bus); after that it is taken as not coming.
+pub const PAUSE_LANDS_MS: u32 = 3000;
+
+/// The pause sent because the app went behind another one counts as the app's own (the video
+/// plays on at the return) unless it only repeats a pause of the viewer's: one asked for
+/// `viewer_pause_ago` ms ago that the player has not reported yet, or the one waiting for a
+/// restarted video to play (`restart_paused`).
+pub fn background_pause_is_own(viewer_pause_ago: Option<u32>, restart_paused: bool) -> bool {
+    !restart_paused && viewer_pause_ago.is_none_or(|ms| ms >= PAUSE_LANDS_MS)
+}
+
+/// A phone's Pause or Play while the video waits to start again (its decoder was taken back,
+/// no pipeline is there to pause): whether the restart comes back paused. A Pause: paused. A
+/// Play: under the mini player it plays; the player's page keeps the video paused as it was
+/// (behind another app a Play does not last there either).
+pub fn restart_paused_after(want_play: bool, on: bool, was_paused: bool) -> bool {
+    if want_play { !on && was_paused } else { true }
+}
+
+/// The app came back in front while its own pause for the background was not reported yet:
+/// playing the video on has to wait for that pause to land.
+pub fn resumes_late(on: bool, away_paused: bool, playing: bool) -> bool {
+    on && away_paused && playing
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Late {
+    Wait,
+    Resume,
+    Drop,
+}
+
+/// What becomes of a late resume (`resumes_late`), `waited_ms` after the return: the video plays
+/// on once it reports the pause; the wait is given up when the window is gone, another video
+/// plays in it, the video neither plays nor is paused (ended, failed, starting again) or the
+/// pause did not come in time. (The viewer's own pause and the app leaving again drop it too,
+/// where they happen.)
+pub fn late_resume(on: bool, same_video: bool, playing: bool, paused: bool, waited_ms: u32) -> Late {
+    if !on || !same_video || waited_ms >= PAUSE_LANDS_MS || !(playing || paused) {
+        Late::Drop
+    } else if paused {
+        Late::Resume
+    } else {
+        Late::Wait
+    }
+}
+
+/// The picture of a video started in the window (the next one, a restart) is placed once more
+/// when it first plays: the placement made right after its start comes before the pipeline has
+/// loaded, and one made that early may not hold.
+pub fn places_again(on: bool, fresh: bool, playing: bool) -> bool {
+    on && fresh && playing
+}
+
 /// How dark the page under the window is (0 clear, 1 black) after `idle_ms` without a key: a
 /// page that stays lit under a playing video would burn into an OLED panel. Dimmed after half
 /// a minute and black at the idle blank's time (`black_after_ms`); with the keys on the window
@@ -1421,6 +1476,57 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_of_the_viewers_is_not_taken_for_the_apps_own() {
+        // Behind another app, the video still reported as playing is paused: the app's own pause.
+        assert!(background_pause_is_own(None, false));
+        // The viewer paused just before leaving and the player has not said so yet.
+        assert!(!background_pause_is_own(Some(0), false));
+        assert!(!background_pause_is_own(Some(PAUSE_LANDS_MS - 1), false));
+        // That pause never landed: the video plays, and the pause that stops it is the app's.
+        assert!(background_pause_is_own(Some(PAUSE_LANDS_MS), false));
+        // A restarted video about to be paused again as the viewer left it.
+        assert!(!background_pause_is_own(None, true));
+        assert!(!background_pause_is_own(Some(PAUSE_LANDS_MS), true));
+        // A phone's Pause and Play on a video waiting to start again.
+        for on in [false, true] {
+            for was in [false, true] {
+                assert!(restart_paused_after(false, on, was), "Pause: it comes back paused");
+            }
+        }
+        assert!(!restart_paused_after(true, true, true), "Play under the window: it plays");
+        assert!(!restart_paused_after(true, true, false));
+        assert!(restart_paused_after(true, false, true), "the player's page finds it paused, as before");
+        assert!(!restart_paused_after(true, false, false));
+    }
+
+    #[test]
+    fn back_in_front_before_the_pause_landed_the_video_plays_on_after_it() {
+        assert!(resumes_late(true, true, true));
+        assert!(!resumes_late(true, false, true), "it just plays");
+        assert!(!resumes_late(true, true, false), "paused already (played on at once), or nothing to play");
+        assert!(!resumes_late(false, true, true), "the player's page keeps its video paused");
+        // Still reported as playing: wait. Paused: play on.
+        assert_eq!(late_resume(true, true, true, false, 0), Late::Wait);
+        assert_eq!(late_resume(true, true, true, false, PAUSE_LANDS_MS - 1), Late::Wait);
+        assert_eq!(late_resume(true, true, false, true, 40), Late::Resume);
+        // Given up: too late (a pause now is someone's new one), the window closed, another
+        // video, or one that ended or failed meanwhile.
+        assert_eq!(late_resume(true, true, true, false, PAUSE_LANDS_MS), Late::Drop);
+        assert_eq!(late_resume(true, true, false, true, PAUSE_LANDS_MS), Late::Drop);
+        assert_eq!(late_resume(false, true, false, true, 40), Late::Drop);
+        assert_eq!(late_resume(true, false, false, true, 40), Late::Drop);
+        assert_eq!(late_resume(true, true, false, false, 40), Late::Drop);
+    }
+
+    #[test]
+    fn a_video_started_in_the_window_is_placed_again_when_it_plays() {
+        assert!(places_again(true, true, true));
+        assert!(!places_again(true, true, false), "still loading");
+        assert!(!places_again(true, false, true), "placed already: once per start");
+        assert!(!places_again(false, true, true), "full screen: the player's page places it");
+    }
+
+    #[test]
     fn the_buttons_fit_every_window_clear_of_each_other_and_of_the_edges() {
         for corner in 0..4u8 {
             for size in 0..3u8 {
@@ -1508,6 +1614,9 @@ mod tests {
         assert_eq!(pass(&mut m, false, false, 20, vec![k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Pause(261)]));
         assert_eq!(pass(&mut m, false, false, 30, vec![k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Pause(261)]));
         assert!(m.focused && m.on && m.expanding.is_none() && m.touched_ms == 30);
+        // OK held: its repeats and its release do nothing more.
+        assert_eq!(pass(&mut m, false, false, 35, vec![k(13, 0, 1), k(13, 0, 0x101), k(13, 0, 0x101), k(13, 0, 0)]), (0, vec![Do::Pause(261)]));
+        assert!(m.focused && m.pick == Button::Pause);
         // RIGHT twice: close. A third RIGHT (the screen's edge is there) changes nothing, and
         // none of them moves the page.
         assert_eq!(pass(&mut m, false, false, 40, vec![k(RIGHT, 0, 1), k(RIGHT, 0, 0)]), (0, vec![]));

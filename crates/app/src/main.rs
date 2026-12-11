@@ -645,8 +645,7 @@ fn main() {
             if !foreground && playing && now.wrapping_sub(raising_until) as i32 > 0 {
                 if bg_paused_at.is_none_or(|t| now.wrapping_sub(t) >= 1000) {
                     log("player: paused for the background");
-                    rig.player.pause();
-                    rig.away_paused = true;
+                    rig.pause_for_background(now);
                     bg_paused_at = Some(now);
                 }
             } else {
@@ -720,15 +719,9 @@ fn main() {
                         rig.last_key_ms = now;
                     }
                     lounge::Action::TogglePause(want_play) => {
-                        let paused = rig.player_view.phase == player::Phase::Paused;
-                        if paused == want_play {
-                            rig.player.toggle_pause();
-                        }
-                        // A pause asked for from the phone is the viewer's own, also behind
-                        // another app: it is not undone when the app comes back.
-                        if !want_play {
-                            rig.away_paused = false;
-                        }
+                        // (A pause asked for from the phone is the viewer's own, also behind
+                        // another app: it is not undone when the app comes back.)
+                        rig.phone_pause(want_play);
                         // Someone is there: the page under the mini player lights up, and a
                         // pause on a black page does not count as a window left paused.
                         if rig.mini.on {
@@ -1260,7 +1253,7 @@ fn media_key_over_overlay(wcode: u32, down: bool, rig: &mut AppRig, d: &Dispatch
             _ => true,
         };
         if toggle {
-            rig.player.toggle_pause();
+            rig.viewer_toggle_pause();
         }
     }
     true

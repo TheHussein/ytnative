@@ -576,12 +576,22 @@ pub struct AppRig {
     /// as soon as it plays, so the viewer finds it as they left it.
     restart_paused: Option<String>,
     /// The playing video was paused because the app went behind another one, not by the viewer
-    /// (the frame loop sets it; a return to the front, a phone's pause or the window closing clear it).
-    pub away_paused: bool,
+    /// (`pause_for_background` sets it; a return to the front, the viewer's own pause or the
+    /// window closing clear it).
+    away_paused: bool,
     /// When the mini player's picture is placed once more after a return to the front: the
     /// placement made in the very frame of the return may come before the compositor has the
     /// app's surfaces up again.
     replace_at: Option<u32>,
+    /// A video was started and has not played yet: under the mini player its picture is placed
+    /// once more when it does.
+    place_on_play: bool,
+    /// When the viewer last asked for a pause that the player has not reported yet: the pause
+    /// for the background that follows it is not the app's own.
+    viewer_pause_ms: Option<u32>,
+    /// The app came back in front before its pause for the background was reported: this video
+    /// plays on once it is (since when the wait runs).
+    resume_late: Option<(String, u32)>,
     /// The video that has played since it started (a playback error after that is retried), and
     /// the video already retried once after an error, so a lasting fault ends in the error.
     played: Option<String>,
@@ -694,6 +704,9 @@ impl AppRig {
             restart_paused: None,
             away_paused: false,
             replace_at: None,
+            place_on_play: false,
+            viewer_pause_ms: None,
+            resume_late: None,
             played: None,
             error_retried: None,
             restart_rate: None,
@@ -1384,6 +1397,36 @@ impl AppRig {
         self.player_view.quality_pick = self.quality_pick.as_ref().filter(|(v, _)| *v == self.player_view.video_id).map_or(0, |(_, h)| *h);
         self.player_view.audio_only = self.audio_only_video.as_deref().is_some_and(|v| v == self.player_view.video_id);
         self.player_view.mini = self.mini.on.then_some(self.mini.now);
+        let (playing, paused) = (self.player_view.phase == Phase::Playing, self.player_view.phase == Phase::Paused);
+        // A video started in the mini player plays: its picture is placed again, now and once
+        // more a moment later, as after a return to the front.
+        if self.place_on_play && playing {
+            self.place_on_play = false;
+            if crate::mini::places_again(self.mini.on, true, playing) {
+                self.video_applied = REPLACE;
+                self.place_video();
+                self.replace_at = Some(now_ms.wrapping_add(REPLACE_AFTER_MS));
+                crate::ui::animating();
+            }
+        }
+        // The viewer's pause is reported (or was never coming: nothing plays).
+        if !playing {
+            self.viewer_pause_ms = None;
+        }
+        // Back in front before the app's pause for the background landed: it has now.
+        if let Some((v, since)) = self.resume_late.take() {
+            match crate::mini::late_resume(self.mini.on, self.player_view.video_id == v, playing, paused, now_ms.wrapping_sub(since)) {
+                crate::mini::Late::Wait => {
+                    self.resume_late = Some((v, since));
+                    crate::ui::animating();
+                }
+                crate::mini::Late::Resume => {
+                    crate::log("mini: paused for the background after all: playing on");
+                    self.player.resume();
+                }
+                crate::mini::Late::Drop => {}
+            }
+        }
         // Engine B refused the speed: play this video again on the system player, from here.
         // webOS 4 has no other engine with a video plane (`vplane.rs`): back to normal speed.
         #[cfg(not(windows))]
@@ -1452,6 +1495,7 @@ impl AppRig {
             } else if self.player_view.phase == Phase::Playing && self.decoder_restart.is_none() {
                 self.restart_paused = None;
                 crate::log(&format!("decoder taken back: {v} back, paused as it was"));
+                self.viewer_asked(true);
                 self.player.pause();
             }
         }
@@ -2025,6 +2069,7 @@ impl AppRig {
         self.mini.ended_handled = false;
         if !on {
             self.away_paused = false;
+            self.resume_late = None;
         }
         self.player_view.mini = on.then_some(self.mini.now);
         crate::textin::set_mini(on);
@@ -2117,8 +2162,65 @@ impl AppRig {
     /// The app goes behind another one (or to the TV's home) with the mini player up: it may
     /// never come back, so where the video is now is remembered.
     pub fn mini_save(&mut self) {
+        // Left again before the pause of the last time away was reported: it is still the app's
+        // own, and still to be undone at the next return.
+        if self.resume_late.take().is_some() {
+            self.away_paused = true;
+        }
         if self.mini.on {
             self.save_position();
+        }
+    }
+
+    /// Behind another app the playing video is paused (the frame loop says when). The pause is
+    /// the app's own, undone when the mini player is back in front, unless it only repeats one
+    /// of the viewer's that the player has not reported yet.
+    pub fn pause_for_background(&mut self, now: u32) {
+        self.player.pause();
+        let ago = self.viewer_pause_ms.map(|t| now.wrapping_sub(t));
+        if crate::mini::background_pause_is_own(ago, self.restart_paused.is_some()) {
+            self.away_paused = true;
+        }
+    }
+
+    /// The viewer asked for a pause (`pause`) or for the video to play, by a key, a click or a
+    /// phone: a pause is theirs from here on, not the app's for the background, and whatever
+    /// the app still meant to play on by itself is left to them.
+    fn viewer_asked(&mut self, pause: bool) {
+        self.resume_late = None;
+        if pause {
+            self.away_paused = false;
+            self.viewer_pause_ms = Some(self.now_ms);
+        } else {
+            self.viewer_pause_ms = None;
+        }
+    }
+
+    /// Play / pause asked for by the viewer where no player page takes the key.
+    pub fn viewer_toggle_pause(&mut self) {
+        self.viewer_asked(self.player_view.phase != Phase::Paused);
+        self.player.toggle_pause();
+    }
+
+    /// A phone's Pause or Play (`want_play`). A video waiting to start again after its decoder
+    /// was taken back has no pipeline to tell: the restart is told how to come back.
+    pub fn phone_pause(&mut self, want_play: bool) {
+        if let Some((v, _)) = &self.decoder_restart {
+            let paused = crate::mini::restart_paused_after(want_play, self.mini.on, self.restart_paused.is_some());
+            self.restart_paused = paused.then(|| v.clone());
+            self.viewer_asked(!want_play);
+            self.viewer_pause_ms = None; // nothing plays that a pause could be on its way to
+            return;
+        }
+        let paused = self.player_view.phase == Phase::Paused;
+        if paused == want_play {
+            self.viewer_asked(!want_play);
+            self.player.toggle_pause();
+        } else if !want_play {
+            // A pause asked for from the phone is the viewer's own, also behind another app
+            // that had it paused already: it is not undone when the app comes back.
+            self.away_paused = false;
+            self.resume_late = None;
         }
     }
 
@@ -2140,7 +2242,13 @@ impl AppRig {
         if away_paused {
             self.restart_paused = None;
         }
+        // Its pause for the background not reported yet: it plays on once it is.
+        let late = crate::mini::resumes_late(true, away_paused, self.player_view.phase == Phase::Playing);
+        if late {
+            self.resume_late = Some((self.player_view.video_id.clone(), self.now_ms));
+        }
         let phase = match &self.player_view.phase {
+            Phase::Playing if late => "playing, its pause on the way",
             Phase::Playing => "playing",
             Phase::Paused if resume => "paused for the background: playing on",
             Phase::Paused => "paused by the viewer",
@@ -2188,7 +2296,7 @@ impl AppRig {
             self.pending_start = Some((video_id.clone(), 0));
             self.start_video(MachineId::Nav, video_id, playlist);
         } else {
-            self.player.toggle_pause();
+            self.viewer_toggle_pause();
         }
     }
 
@@ -2381,6 +2489,9 @@ impl AppRig {
         // The new session's window is full screen: a rect in force (comments beside the video) is
         // placed again on the next frame.
         self.video_applied = [0, 0, 1920, 1080];
+        self.place_on_play = true;
+        self.viewer_pause_ms = None;
+        self.resume_late = None;
     }
 
     /// Remembers where the playing video is, for resuming it and for its card's progress.

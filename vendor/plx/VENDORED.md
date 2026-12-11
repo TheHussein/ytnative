@@ -56,3 +56,6 @@ The ytnative simulator (`cargo xtask sim`, `crates/app/src/sim/`) builds these c
   `src/ass_text.c` in `native/textshape/` against the TV's FreeType/HarfBuzz/FriBidi.
 - ui/src/screen.rs: `DrawFrame::drop_stops_since(n)` drops the stops registered after the first `n`
   (ytnative's browse screen: cards behind the open sidebar take no pointer hover).
+- ui/src/dispatch.rs: `FrameReport::stopped_arrow` names an arrow pressed that moved nothing (the end
+  of a list or of the page, or nothing seated), through a new `KeyFate::Stopped`; the dead-press
+  count is unchanged (ytnative's mini player: such an arrow toward its window gives it the keys).

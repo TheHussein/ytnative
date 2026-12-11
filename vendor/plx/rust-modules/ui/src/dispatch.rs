@@ -341,6 +341,9 @@ enum KeyFate {
     Dead,
     Acted,
     Pending,
+    /// A direction that ran into the end of what it can move to: the focus stays, as the focus
+    /// model says (not a dead press), and the frame reports the arrow (`stopped_arrow`).
+    Stopped,
 }
 
 /// What one frame reports back (the instruments' half, §8.4, minimal).
@@ -378,6 +381,10 @@ pub struct FrameReport {
     /// The PAGE reported motion this frame (a surface's foreground springs do not count): what
     /// a Cached host's snapshot refresh reads.
     pub underlay_moving: bool,
+    /// An arrow pressed (DOWN edge, on a page the focus engine owns) that moved nothing: it ran
+    /// into the end of a list or of the page, or nothing was seated to move from. For a host
+    /// that keeps something of its own beyond the page's edge (ytnative's mini player window).
+    pub stopped_arrow: Option<Key>,
     /// A BACK reached the root of the root stack this frame.
     pub back_at_root: bool,
 }
@@ -2269,8 +2276,18 @@ where
                 // the engine's half: after the owner's refusal, and after an Enter / a hold
                 let fate = plx_base::diag::spans::span("dafter", || self.after_step(rig, &addressed, id, &ev, handled, out, tap));
                 match (watched, fate) {
-                    (Some((key, now)), KeyFate::Dead) => self.dead_presses.dead(key, now),
+                    (Some((key, now)), KeyFate::Dead) => {
+                        self.dead_presses.dead(key, now);
+                        if Dir::of_key(key).is_some() {
+                            report.stopped_arrow = Some(key);
+                        }
+                    }
                     (Some(_), KeyFate::Acted) => self.dead_presses.acted(),
+                    // To the repeated-key signal an overshoot is a press that acted.
+                    (Some((key, _)), KeyFate::Stopped) => {
+                        self.dead_presses.acted();
+                        report.stopped_arrow = Some(key);
+                    }
                     // `Pending`: a direction the engine handed back to the screen once more; the
                     // re-delivery decides it, and counting the first pass too would double it.
                     (Some(_), KeyFate::Pending) | (None, _) => {}
@@ -2468,11 +2485,9 @@ where
                         // direction reached a boundary and acted as the focus model says (stay
                         // put), which tapping Down past a short list's last row does at
                         // once; only a press with nothing seated to take it is dead.
-                        Outcome::Edge(_) => {}
+                        Outcome::Edge(_) => fate = KeyFate::Stopped,
                         Outcome::Nothing => {
-                            if self.input.engine.current(owner).is_none() {
-                                fate = KeyFate::Dead;
-                            }
+                            fate = if self.input.engine.current(owner).is_none() { KeyFate::Dead } else { KeyFate::Stopped };
                         }
                     }
                 } else if *key == Key::Ok && *edge == Edge::Down {
@@ -3549,6 +3564,24 @@ mod edge_back_tests {
             d.frame(&mut rig, tick(ms), vec![key(k, tick(ms))], vec![], &mut NoTap);
         }
         assert_eq!(d.take_dead_presses(), 0);
+    }
+
+    /// **An arrow that ran off the end is reported to the host**, press by press, without
+    /// becoming a dead press; one that moved the focus, an OK, and a frame with no key are not.
+    #[test]
+    fn an_arrow_into_the_end_of_a_list_is_reported_as_stopped() {
+        let (mut d, mut rig) = booted();
+        let id = open(&mut d, &mut rig, 3, 16);
+        seat(&mut d, id);
+        let r = d.frame(&mut rig, tick(32), vec![key(Key::Down, tick(32))], vec![], &mut NoTap);
+        assert_eq!(r.stopped_arrow, Some(Key::Down));
+        let r = d.frame(&mut rig, tick(72), vec![key(Key::Right, tick(72))], vec![], &mut NoTap);
+        assert_eq!(r.stopped_arrow, Some(Key::Right));
+        let r = d.frame(&mut rig, tick(112), vec![], vec![], &mut NoTap);
+        assert_eq!(r.stopped_arrow, None, "it is one frame's report");
+        let r = d.frame(&mut rig, tick(152), vec![key(Key::Ok, tick(152))], vec![], &mut NoTap);
+        assert_eq!(r.stopped_arrow, None, "OK is not an arrow");
+        assert_eq!(d.take_dead_presses(), 0, "and none of it is a dead press");
     }
 
     /// The same four spread over more than a second are not.

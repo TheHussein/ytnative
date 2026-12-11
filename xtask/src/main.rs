@@ -35,7 +35,9 @@ cargo xtask <command>
   logs [n]              show the app's log on the TV
   uninstall             remove the app from the TV
   ssh <cmd...>          run a command on the TV
-  key <tokens...>       press remote keys in the running app (up down left right ok back exit)
+  key <tokens...>       press remote keys in the running app (up down left right ok back exit),
+                        or use the pointer: move:X,Y click:X,Y, and press:X,Y drag:X,Y release
+                        for a drag (1920x1080 coordinates); wait:<ms> pauses
   shot [file] [method]  screenshot the TV (DISPLAY = video+UI, VIDEO, GRAPHIC) to target/shots/
   pull-sysroot          copy the TV's shared libraries we link/check against into sysroot/
   symcheck              verify every import of the TV binary resolves against sysroot/lib
@@ -54,7 +56,9 @@ Windows desktop simulator (never touches the TV; needs tools/fetch-sim-deps.ps1 
   sim [--release] [--detach] [-- app-args]
                         build + run the app in a 1920x1080 window (data: %LOCALAPPDATA%\\ytnative;
                         the repo's token.json is copied there if no account exists yet)
-  sim-key <tokens...>   press keys in the running simulator (up down left right ok back exit)
+  sim-key <tokens...>   press keys in the running simulator (up down left right ok back exit),
+                        or use the pointer: move:X,Y click:X,Y, and press:X,Y drag:X,Y release
+                        for a drag (1920x1080 coordinates); wait:<ms> pauses
   sim-shot [name]       save the simulator's next frame as target/shots/<name>.png
 ";
 
@@ -657,7 +661,7 @@ mod sim {
 
     pub fn key(tokens: &[String]) -> Result<()> {
         if tokens.is_empty() {
-            bail!("usage: cargo xtask sim-key <up|down|left|right|ok|back|exit>...");
+            bail!("usage: cargo xtask sim-key <up|down|left|right|ok|back|exit|move:X,Y|click:X,Y|press:X,Y|drag:X,Y|release|wait:MS>...");
         }
         let r = send(&tokens.join(" "))?;
         if r != "ok" {

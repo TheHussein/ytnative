@@ -57,6 +57,7 @@ impl Remote {
         while now.ms >= self.next_ms {
             let Some(tok) = self.queue.pop_front() else { break };
             // "move:X,Y" hovers, "click:X,Y" moves there and clicks (logical 1920x1080 coordinates).
+            // "press:X,Y", "drag:X,Y" and "release" are a click in steps, the button held between.
             let xy = |s: &str| s.split_once(',').and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)));
             if let Some((x, y)) = tok.strip_prefix("move:").and_then(xy) {
                 out.push(crate::input::pointer(x, y, now));
@@ -67,6 +68,17 @@ impl Remote {
                 out.push(crate::input::pointer(x, y, now));
                 out.push(crate::input::click(x, y, now));
                 self.queue.push_front("release".into());
+                self.next_ms = now.ms + 120;
+                continue;
+            }
+            if let Some((x, y)) = tok.strip_prefix("press:").and_then(xy) {
+                out.push(crate::input::pointer(x, y, now));
+                out.push(crate::input::click(x, y, now));
+                self.next_ms = now.ms + 120;
+                continue;
+            }
+            if let Some((x, y)) = tok.strip_prefix("drag:").and_then(xy) {
+                out.push(crate::input::drag(x, y, now));
                 self.next_ms = now.ms + 120;
                 continue;
             }

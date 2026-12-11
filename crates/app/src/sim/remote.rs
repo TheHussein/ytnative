@@ -5,7 +5,9 @@
 //! Protocol: connect, send whitespace-separated tokens ending with a newline, read the reply until
 //! the server closes. Tokens are the TV ones (`up down left right ok enter back exit`) plus
 //! `wait:<ms>`, `end` (the playing video runs to its end) and `shot` / `shot:<name>`, which saves
-//! a presented frame as `<shot dir>/<name>.png`. Tokens run in order, one key every `KEY_GAP_MS` (a key per frame
+//! a presented frame as `<shot dir>/<name>.png`. The pointer: `move:X,Y` hovers, `click:X,Y`
+//! presses and lets go there, and `press:X,Y`, `drag:X,Y` (any number), `release` do the same in
+//! steps, the button held between them (logical 1920x1080 coordinates). Tokens run in order, one key every `KEY_GAP_MS` (a key per frame
 //! batch, like a person pressing a remote; OK is followed by a short settle so its press commits),
 //! so `down down ok wait:1500 shot:x` does what it reads.
 //! The reply (`ok`, or `shot <path>` for each screenshot) is sent once the whole request ran.
@@ -34,6 +36,10 @@ enum Step {
     Move(f32, f32),
     Wheel(f32),
     Click(f32, f32),
+    /// The pointer's button goes down here and stays down (`press:X,Y`), until `release`.
+    Press(f32, f32),
+    /// The pointer moves with the button held (`drag:X,Y`).
+    Drag(f32, f32),
     ReleasePointer,
     Release(u32, u32),
     RepeatOnce(u32),
@@ -92,11 +98,17 @@ fn parse(tok: &str) -> Option<Step> {
         "end" => Step::End,
         t if t.starts_with("wait:") => Step::Wait(t[5..].parse().ok()?),
         t if t.starts_with("wheel:") => Step::Wheel(t[6..].parse().ok()?),
-        t if t.starts_with("move:") || t.starts_with("click:") => {
+        "release" => Step::ReleasePointer,
+        t if ["move:", "click:", "press:", "drag:"].iter().any(|p| t.starts_with(p)) => {
             let (kind, rest) = t.split_once(':')?;
             let (x, y) = rest.split_once(',')?;
             let (x, y) = (x.parse().ok()?, y.parse().ok()?);
-            if kind == "move" { Step::Move(x, y) } else { Step::Click(x, y) }
+            match kind {
+                "move" => Step::Move(x, y),
+                "click" => Step::Click(x, y),
+                "press" => Step::Press(x, y),
+                _ => Step::Drag(x, y),
+            }
         }
         t if t == "shot" || t.starts_with("shot:") => {
             let name = t.strip_prefix("shot:").filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| {
@@ -237,6 +249,17 @@ impl Remote {
                     out.push(crate::input::pointer(x, y, now));
                     out.push(crate::input::click(x, y, now));
                     self.steps.push_front(Step::ReleasePointer);
+                    self.not_before = now.ms + KEY_GAP_MS;
+                    break;
+                }
+                Step::Press(x, y) => {
+                    out.push(crate::input::pointer(x, y, now));
+                    out.push(crate::input::click(x, y, now));
+                    self.not_before = now.ms + KEY_GAP_MS;
+                    break;
+                }
+                Step::Drag(x, y) => {
+                    out.push(crate::input::drag(x, y, now));
                     self.not_before = now.ms + KEY_GAP_MS;
                     break;
                 }

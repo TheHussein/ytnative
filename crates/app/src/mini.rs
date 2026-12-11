@@ -31,6 +31,9 @@ pub const RESIZE_BAND: f32 = 28.;
 /// After the window was asked to open the player, keys are held back this long at most: the
 /// player's page takes a few frames to come, and a second OK must not reach the page under it.
 const EXPAND_HOLD_MS: u32 = 800;
+/// The player's page leaves within this long of the BACK that asked for the mini player (the
+/// page transition takes a few frames; a slow frame must not turn the BACK into a Stop).
+const MINIMIZE_WITHIN_MS: u32 = 1500;
 
 /// Whether a video can play in a small window at all: the picture is placed through the SDL
 /// exported window, which webOS 4 does not have (its video plane stays full screen).
@@ -67,6 +70,13 @@ pub fn nearest_corner(cx: f32, cy: f32) -> u8 {
 /// leaving the player always did.
 pub fn minimizes(setting: bool, available: bool, active: bool, watching: bool) -> bool {
     setting && available && active && watching
+}
+
+/// The player's page goes at `now`, BACK having left it at `back_at` (none: it goes some other
+/// way, as by STOP, a phone or another video). Only a BACK just pressed hands the video to the
+/// mini player; a mark that outlived a BACK that led nowhere stops it like any other leaving.
+pub fn leaves_minimized(back_at: Option<u32>, now: u32) -> bool {
+    back_at.is_some_and(|t| now.wrapping_sub(t) < MINIMIZE_WITHIN_MS)
 }
 
 /// What a screen's request to play a video means while a mini player may be up.
@@ -166,6 +176,22 @@ pub fn toward(corner: u8, key: Key) -> bool {
         Key::Down => corner & 2 == 2,
         _ => false,
     }
+}
+
+/// An arrow that ran off the page's end (`stopped`, as the frame reports it) gives the window the
+/// keys: it points at the window's corner, came from a remote's key (`remote_key`: the wheel and
+/// the pointer resting at an edge scroll with arrows too, and scrolling to a list's end is not
+/// asking for the window) and no menu or panel is open, whose arrow it would be.
+pub fn arrow_focuses(m: &Mini, corner: u8, stopped: Option<Key>, remote_key: bool, surface_up: bool) -> bool {
+    m.on && !m.focused && remote_key && !surface_up && stopped.is_some_and(|key| toward(corner, key))
+}
+
+/// A paused video does not keep a black page (a still picture in a corner would burn in): its
+/// window closes once the page has gone black, the viewer having left it alone that long
+/// (`idle_ms`). A pause that is itself the first sign of life after that time (a phone's)
+/// wakes the page instead.
+pub fn closes_paused(scrim: f32, idle_ms: u32, black_after_ms: u32, paused: bool) -> bool {
+    paused && scrim >= 1.0 && idle_ms >= black_after_ms
 }
 
 /// How dark the page under the window is (0 clear, 1 black) after `idle_ms` without a key: a
@@ -540,6 +566,13 @@ pub fn tick(m: &mut Mini, now: u32, idle_ms: u32, black_after_ms: u32, dt_ms: f3
         m.focused = false;
         m.touched_ms = now.wrapping_sub(CHROME_MS); // the frame fades from here
     }
+    // The button held on the window without a move, and no pointer event since: its release
+    // was lost (the app went behind another one meanwhile), and the frame must not stay lit
+    // for it. A release that comes after all is the page's, which makes nothing of it.
+    if m.grab.is_some_and(|g| !g.moved) && now.wrapping_sub(m.touched_ms) > CHROME_MS {
+        m.grab = None;
+        m.hover = false;
+    }
     let mut moving = false;
     let to = scrim(idle_ms, m.focused, black_after_ms);
     if m.scrim != to {
@@ -591,6 +624,11 @@ pub struct Mini {
 }
 
 impl Mini {
+    /// The page under the window is dimmed to black: the input that wakes it does nothing else.
+    pub fn black(&self) -> bool {
+        self.on && self.scrim >= 1.0
+    }
+
     /// The pointer is taking the window along: it is where the pointer has it, not easing
     /// toward its corner.
     pub fn carried(&self) -> bool {
@@ -1151,6 +1189,68 @@ mod tests {
         m.hover = true;
         tick(&mut m, 400_000, 0, black, 16.);
         assert_eq!(m.chrome, 1.0);
+    }
+
+    #[test]
+    fn a_press_whose_release_never_comes_does_not_keep_the_frame_lit() {
+        let (corner, size) = (3, 1);
+        let [x, y, w, h] = rect(corner, size);
+        let mut m = up();
+        let mut evs = vec![crate::input::pointer(x + w / 2., y + h / 2., t(1000)), crate::input::click(x + w / 2., y + h / 2., t(1000))];
+        filter(&mut m, corner, size, false, false, 1000, &mut evs);
+        assert!(m.hover && m.grab.is_some_and(|g| !g.moved));
+        tick(&mut m, 2000, 1000, 300_000, 16.0);
+        assert!(m.grab.is_some() && m.chrome == 1.0, "held: the frame shows");
+        // No release, no move: the press lapses and the frame fades as after any other use.
+        tick(&mut m, 1000 + CHROME_MS + 1, CHROME_MS + 1, 300_000, 16.0);
+        assert!(m.grab.is_none() && !m.hover);
+        tick(&mut m, 1000 + CHROME_MS + CHROME_FADE_MS, CHROME_MS + CHROME_FADE_MS, 300_000, 16.0);
+        assert_eq!(m.chrome, 0.0);
+        // The next click on the window is a click again: nothing of the lost one is left.
+        let mut evs = vec![crate::input::click(x + w / 2., y + h / 2., t(9000)), crate::input::release(t(9050))];
+        assert_eq!(filter(&mut m, corner, size, false, false, 9000, &mut evs), vec![Do::Expand]);
+        assert!(evs.is_empty());
+        // A window being dragged is not let go by the clock.
+        let mut m = up();
+        let mut evs = vec![crate::input::click(x + w / 2., y + h / 2., t(1000)), crate::input::drag(x - 200., y - 200., t(1010))];
+        filter(&mut m, corner, size, false, false, 1000, &mut evs);
+        tick(&mut m, 1000 + 2 * CHROME_MS, 2 * CHROME_MS, 300_000, 16.0);
+        assert!(m.carried() && m.chrome == 1.0);
+    }
+
+    #[test]
+    fn only_a_back_just_pressed_leaves_the_player_minimised() {
+        assert!(leaves_minimized(Some(1000), 1000), "the lounge sends BACK down and up in one batch");
+        assert!(leaves_minimized(Some(1000), 1000 + MINIMIZE_WITHIN_MS - 1), "a slow page transition");
+        assert!(!leaves_minimized(Some(1000), 1000 + MINIMIZE_WITHIN_MS), "a BACK that led nowhere, long ago");
+        assert!(!leaves_minimized(None, 1000), "STOP, a phone's stop, another video: it stops");
+        assert!(leaves_minimized(Some(u32::MAX - 10), 20), "the clock wrapping round");
+    }
+
+    #[test]
+    fn an_arrow_off_the_pages_end_reaches_the_window_only_from_a_remote_and_toward_it() {
+        let m = up();
+        assert!(arrow_focuses(&m, 3, Some(Key::Down), true, false));
+        assert!(arrow_focuses(&m, 3, Some(Key::Right), true, false));
+        assert!(!arrow_focuses(&m, 3, Some(Key::Up), true, false), "away from the window");
+        assert!(!arrow_focuses(&m, 3, None, true, false), "the arrow moved the focus");
+        assert!(!arrow_focuses(&m, 3, Some(Key::Down), false, false), "the wheel scrolled to the list's end");
+        assert!(!arrow_focuses(&m, 3, Some(Key::Down), true, true), "a menu's arrow");
+        assert!(!arrow_focuses(&Mini { focused: true, ..up() }, 3, Some(Key::Down), true, false), "it has the keys already");
+        assert!(!arrow_focuses(&Mini::default(), 3, Some(Key::Down), true, false), "no window");
+    }
+
+    #[test]
+    fn a_paused_window_closes_on_a_page_left_alone_until_black() {
+        assert!(closes_paused(1.0, 300_000, 300_000, true));
+        assert!(!closes_paused(1.0, 300_000, 300_000, false), "a playing video stays over the black page");
+        assert!(!closes_paused(0.55, 299_000, 300_000, true), "only dimmed yet");
+        assert!(!closes_paused(0.99, 300_000, 300_000, true), "still fading to black");
+        // Paused from a phone on a black page: that is the viewer back, and the page wakes.
+        assert!(!closes_paused(1.0, 0, 300_000, true));
+        assert!(Mini { scrim: 1.0, ..up() }.black());
+        assert!(!Mini { scrim: 0.55, ..up() }.black());
+        assert!(!Mini { scrim: 1.0, ..Mini::default() }.black(), "no window, nothing to wake");
     }
 
     #[test]

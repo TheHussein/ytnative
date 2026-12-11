@@ -39,7 +39,13 @@ pub fn exclusive() -> bool {
 /// The TV's keyboard may be opened now: the setting, not over a video where it crashed, and
 /// never beside the mini player.
 pub fn may_open() -> bool {
-    wanted() && !MINI.load(Ordering::SeqCst) && !(CRASHED_OVER_VIDEO.load(Ordering::SeqCst) && video_open())
+    opens(wanted(), MINI.load(Ordering::SeqCst), CRASHED_OVER_VIDEO.load(Ordering::SeqCst), video_open())
+}
+
+/// [`may_open`]'s rule: `wanted` by the setting, `mini`: the mini player is up, `crashed`: the
+/// keyboard crashed the app over a video once, `video`: a video window is open now.
+fn opens(wanted: bool, mini: bool, crashed: bool, video: bool) -> bool {
+    wanted && !mini && !(crashed && video)
 }
 
 /// The mini player is up (`true`) or gone (host).
@@ -224,6 +230,17 @@ mod tests {
         // A later open elsewhere that returned keeps what is known.
         assert_eq!(opening_mark(false, false, true), "crashed-video");
         assert_eq!(opening_mark(true, true, false), "open-video");
+    }
+
+    #[test]
+    fn the_tv_keyboard_is_never_opened_beside_the_mini_player() {
+        assert!(opens(true, false, false, false));
+        assert!(opens(true, false, false, true), "over a video, where it never crashed");
+        assert!(!opens(true, true, false, false), "the mini player's window is a video under every page");
+        assert!(!opens(true, true, false, true));
+        assert!(!opens(true, false, true, true), "over a video, where it crashed");
+        assert!(opens(true, false, true, false));
+        assert!(!opens(false, false, false, false), "the setting");
     }
 
     #[test]

@@ -58,7 +58,8 @@ Windows desktop simulator (never touches the TV; needs tools/fetch-sim-deps.ps1 
                         the repo's token.json is copied there if no account exists yet)
   sim-key <tokens...>   press keys in the running simulator (up down left right ok back exit),
                         or use the pointer: move:X,Y click:X,Y, and press:X,Y drag:X,Y release
-                        for a drag (1920x1080 coordinates); wait:<ms> pauses
+                        for a drag (1920x1080 coordinates); wait:<ms> pauses, end runs the
+                        playing video to its end
   sim-shot [name]       save the simulator's next frame as target/shots/<name>.png
 ";
 
@@ -661,7 +662,7 @@ mod sim {
 
     pub fn key(tokens: &[String]) -> Result<()> {
         if tokens.is_empty() {
-            bail!("usage: cargo xtask sim-key <up|down|left|right|ok|back|exit|move:X,Y|click:X,Y|press:X,Y|drag:X,Y|release|wait:MS>...");
+            bail!("usage: cargo xtask sim-key <up|down|left|right|ok|back|exit|move:X,Y|click:X,Y|press:X,Y|drag:X,Y|release|wait:MS|end>...");
         }
         let r = send(&tokens.join(" "))?;
         if r != "ok" {

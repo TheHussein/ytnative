@@ -31,9 +31,6 @@ const WCODE_PLAYPAUSE: u32 = 261;
 const WCODE_FF: u32 = 451;
 const WCODE_RW: u32 = 452;
 pub(crate) const WCODE_STOP: [u32; 3] = [120, 260, 413];
-/// The page leaves within this long of the BACK that asked for the mini player (the page
-/// transition takes a few frames; a slow frame must not turn the BACK into a Stop).
-const MINIMIZE_WITHIN_MS: u32 = 1500;
 const WCODE_CH_UP: u32 = 300;
 const WCODE_CH_DOWN: u32 = 301;
 
@@ -714,7 +711,7 @@ impl Machine<YtHost> for PlayerScreen {
             ScreenEvent::Unmount => {
                 // Left with BACK: the video goes on in the mini player (the host stops it
                 // instead if it cannot). Left any other way: it stops.
-                let minimize = self.minimize_at.take().is_some_and(|t| cx.views.now_ms.wrapping_sub(t) < MINIMIZE_WITHIN_MS);
+                let minimize = crate::mini::leaves_minimized(self.minimize_at.take(), cx.views.now_ms);
                 fx.push(Fx::App(if minimize { YtFx::Minimize } else { YtFx::Stop }));
                 ui::set_player_dim(0, false);
                 Handled::Yes
@@ -1114,7 +1111,11 @@ impl Machine<YtHost> for PlayerScreen {
                                 Handled::Yes
                             }
                         } else {
-                            self.minimize_at = mini.then_some(cx.views.now_ms);
+                            // The press itself leaves the page; a repeat of a held BACK leads
+                            // nowhere and must leave no mark.
+                            if *edge == Edge::Down {
+                                self.minimize_at = mini.then_some(cx.views.now_ms);
+                            }
                             Handled::No
                         }
                     }
@@ -2173,6 +2174,54 @@ mod end_tests {
         assert_eq!(super::end_of_video(&store, &player, "a", 7), EndAction::Replay);
         store.settings.playback_mode = PlaybackMode::CloseEach;
         assert_eq!(super::end_of_video(&store, &player, "a", 7), EndAction::Close);
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn item(id: &str) -> yt_core::model::Item {
+        yt_core::model::Item { id: id.into(), ..Default::default() }
+    }
+
+    /// A player whose watch page has loaded with this in it.
+    fn watching(watch: yt_core::watch::WatchInfo) -> crate::host::PlayerView {
+        crate::host::PlayerView { extras: std::sync::Arc::new(crate::player::Extras { watch: Some(watch), ..Default::default() }), ..Default::default() }
+    }
+
+    #[test]
+    fn the_end_decision_reads_the_queue_the_play_next_list_and_the_watch_page() {
+        use crate::play_queue::PlayQueue;
+        let mut store = crate::store::Store::new(Settings::default());
+        store.settings.playback_mode = PlaybackMode::PlayNext;
+        store.settings.loop_shorts = false;
+        let none = crate::host::PlayerView::default();
+        // YouTube's pick, from the watch page.
+        let auto = watching(yt_core::watch::WatchInfo { autoplay_next: Some(item("auto")), ..Default::default() });
+        assert_eq!(super::end_of_video(&store, &auto, "a", 7), EndAction::Go("auto".into(), None));
+        assert_eq!(super::end_of_video(&store, &none, "a", 7), EndAction::Stay, "nothing known to follow");
+        // The playlist being played goes on, whatever YouTube picked.
+        store.play_queue = Some(PlayQueue::playlist(Some("PL1".into()), "List".into(), ids(&["a", "b", "c"])));
+        assert_eq!(super::end_of_video(&store, &auto, "a", 7), EndAction::Go("b".into(), Some("PL1".into())));
+        // Still loading: the watch page's playlist knows what follows its last known video.
+        store.play_queue.as_mut().unwrap().more = Some("token".into());
+        let panel = watching(yt_core::watch::WatchInfo {
+            playlist: Some(yt_core::watch::PlaylistPanel { id: "PL1".into(), items: vec![item("a"), item("b"), item("c"), item("d")], ..Default::default() }),
+            ..Default::default()
+        });
+        assert_eq!(super::end_of_video(&store, &panel, "c", 7), EndAction::Go("d".into(), Some("PL1".into())));
+        // A video chosen with "Play next" comes before all of it.
+        store.play_next = vec![yt_core::local_playlists::Video { video_id: "q".into(), ..Default::default() }];
+        assert_eq!(super::end_of_video(&store, &auto, "a", 7), EndAction::Queued("q".into()));
+        store.play_next.clear();
+        // A Short in a list of Shorts plays again with "Loop Shorts", and only there.
+        store.play_queue = Some(PlayQueue::list(ids(&["s1", "s2"]), true));
+        assert_eq!(super::end_of_video(&store, &none, "s1", 7), EndAction::Stay, "a list of cards waits for YouTube's pick");
+        store.settings.loop_shorts = true;
+        assert_eq!(super::end_of_video(&store, &none, "s1", 7), EndAction::Replay);
+        assert_eq!(super::end_of_video(&store, &none, "other", 7), EndAction::Stay, "not one of the list's Shorts");
+        store.play_queue = Some(PlayQueue::list(ids(&["s1", "s2"]), false));
+        assert_ne!(super::end_of_video(&store, &none, "s1", 7), EndAction::Replay, "not a list of Shorts");
     }
 }
 

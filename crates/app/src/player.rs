@@ -530,15 +530,27 @@ impl Player {
 
     /// Places the video into `r` = `[x, y, w, h]` on the 1920x1080 screen (`None`: full screen).
     /// Same call and source rectangle as the full-screen placement at start, only the destination
-    /// changes (both engines render into this window).
+    /// changes (both engines render into this window). Back on the full screen the picture
+    /// has the fit chosen for it again (Fill and Zoom crop the source, which a smaller
+    /// rectangle shows whole).
     pub fn set_video_rect(&mut self, r: Option<[i32; 4]>) {
+        if r.is_none() && !self.acb {
+            let zoom = self.status.lock().unwrap().zoom;
+            if zoom != Zoom::Fit {
+                return self.set_zoom(zoom);
+            }
+        }
         let Some(win) = &self.window else { return };
         let Some(set) = sdl_sym::<SetFn>("SDL_webOSSetExportedWindow") else { return };
         let [x, y, w, h] = r.unwrap_or([0, 0, 1920, 1080]);
         let mut src = SdlRect { x: 0, y: 0, w: 1920, h: 1080 };
         let mut dst = SdlRect { x, y, w, h };
         let ok = unsafe { set(win.as_ptr(), &mut src, &mut dst) };
-        crate::log(&format!("player: video rect {x},{y} {w}x{h} -> {ok}"));
+        // Called on every frame of the mini player's shrinking, growing and dragging: only a
+        // refusal is worth a line.
+        if ok == 0 {
+            crate::log(&format!("player: video rect {x},{y} {w}x{h} refused"));
+        }
     }
 
     /// Picture fit: re-places the exported window with a cropped source rectangle.

@@ -483,6 +483,10 @@ pub struct AppRig {
     video_applied: [i32; 4],
     /// The mini player: a video playing in a small window over the lists, owned by no page.
     pub mini: crate::mini::Mini,
+    /// The player page is being closed by something that ends the video (a phone's stop, or
+    /// its disconnecting): the page's leaving stops it, also when a BACK pressed a moment
+    /// earlier had asked for the mini player.
+    pub leave_stops: bool,
     video_ms: u32,
     /// `settings.subtitles` as last seen, to load captions when they are switched on mid-video.
     subtitles_were: bool,
@@ -633,6 +637,7 @@ impl AppRig {
             video_now: [0.0, 0.0, 1920.0, 1080.0],
             video_applied: [0, 0, 1920, 1080],
             mini: Default::default(),
+            leave_stops: false,
             video_ms: 0,
             subtitles_were: false,
             subtitle_language_was: String::new(),
@@ -1983,7 +1988,7 @@ impl AppRig {
 
     /// The mini player comes up or goes, with what follows it everywhere: the view the screens
     /// read (this frame's already, for a page uncovered by the same BACK) and Search's keyboard.
-    /// A press it took stays its own (`swallow_up`, `press`): the release comes after it went.
+    /// A press it took stays its own (`swallow_up`, `grab`): the release comes after it went.
     fn set_mini(&mut self, on: bool) {
         // The window goes with one of its edges held: the size it was dragged to is kept, as
         // when the edge is let go.
@@ -2006,11 +2011,15 @@ impl AppRig {
     fn minimize(&mut self) {
         let v = &self.player_view;
         let watching = matches!(v.phase, Phase::Playing | Phase::Paused) || (v.phase == Phase::Loading && self.played.as_deref() == Some(v.video_id.as_str()));
-        if !crate::mini::minimizes(self.store.settings.mini_player, crate::mini::available(), self.player.active(), watching) {
+        let told_to_stop = std::mem::take(&mut self.leave_stops);
+        if told_to_stop || !crate::mini::minimizes(self.store.settings.mini_player, crate::mini::available(), self.player.active(), watching) {
             self.stop_video();
             return;
         }
         crate::log("mini: on");
+        // As when BACK stopped the video: where it is now is where it resumes, and what its
+        // card shows, should the app be left before the window is closed.
+        self.save_position();
         self.mini.now = crate::mini::FULL;
         self.mini.grab = None;
         self.mini.touched_ms = self.now_ms;
@@ -2080,6 +2089,14 @@ impl AppRig {
         self.player_view.mini = Some(self.mini.now);
     }
 
+    /// The app goes behind another one (or to the TV's home) with the mini player up: it may
+    /// never come back, so where the video is now is remembered.
+    pub fn mini_save(&mut self) {
+        if self.mini.on {
+            self.save_position();
+        }
+    }
+
     /// The mini player closes: its video stops, its position saved.
     pub fn mini_close(&mut self) {
         if !self.mini.on {
@@ -2131,7 +2148,7 @@ impl AppRig {
         let idle = now.wrapping_sub(self.last_key_ms);
         let black_after = self.idle_blank_ms().unwrap_or(300_000);
         let moving = crate::mini::tick(&mut self.mini, now, idle, black_after, dt_ms);
-        if self.mini.scrim >= 1.0 && self.player_view.phase == Phase::Paused {
+        if crate::mini::closes_paused(self.mini.scrim, idle, black_after, self.player_view.phase == Phase::Paused) {
             self.mini_close();
             crate::ui::animating();
             return;
@@ -2197,6 +2214,7 @@ impl AppRig {
     /// Starts `video_id` in the player (`from`: the machine its queue loads answer to).
     fn start_video(&mut self, from: MachineId, video_id: String, playlist: Option<String>) {
         crate::log(&format!("play {video_id} (playlist {playlist:?})"));
+        self.leave_stops = false;
         self.queue_from = Some(from);
         self.stopped_ms = None;
         // The playlist panel of this playback is looked at afresh (the same video may come
@@ -2805,8 +2823,11 @@ impl Rig<YtHost> for AppRig {
             }
             // While the mini player is up no page owns the playback: the Stop of a player page
             // left behind under other pages (or popped as stale) is not its to send.
-            YtFx::Stop if self.mini.on => {}
-            YtFx::Stop => self.stop_video(),
+            YtFx::Stop if self.mini.on => self.leave_stops = false,
+            YtFx::Stop => {
+                self.leave_stops = false;
+                self.stop_video();
+            }
             YtFx::Minimize => self.minimize(),
             YtFx::SetSleep(mins) => {
                 self.store.sleep = (mins > 0).then(|| crate::store::SleepTimer::start(mins, self.now_ms));
@@ -2964,6 +2985,7 @@ impl Rig<YtHost> for AppRig {
                 let searches = self.store.settings.search_history;
                 let tv_keyboard = self.store.settings.tv_keyboard;
                 let audio_only = self.store.settings.audio_only;
+                let mini_player = self.store.settings.mini_player;
                 let recommendations = crate::recommended::wanted(&self.store.settings);
                 let continue_row = self.store.settings.continue_watching_home;
                 f(&mut self.store.settings);
@@ -2977,6 +2999,10 @@ impl Rig<YtHost> for AppRig {
                 // in the option's change: the settings screen runs that on copies.)
                 if searches && !self.store.settings.search_history {
                     let _ = yt_core::search_history::clear();
+                }
+                // "Mini player" switched off with a video in its window: the window goes too.
+                if mini_player && !self.store.settings.mini_player {
+                    self.mini_close();
                 }
                 // "Search keyboard": the TV's chosen again forgets that it crashed the app (#49).
                 if self.store.settings.tv_keyboard != tv_keyboard {

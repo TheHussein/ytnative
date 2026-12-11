@@ -7,9 +7,9 @@
 //! `wait:<ms>`, `end` (the playing video runs to its end) and `shot` / `shot:<name>`, which saves
 //! a presented frame as `<shot dir>/<name>.png`. The pointer: `move:X,Y` hovers, `click:X,Y`
 //! presses and lets go there, and `press:X,Y`, `drag:X,Y` (any number), `release` do the same in
-//! steps, the button held between them (logical 1920x1080 coordinates). Tokens run in order, one key every `KEY_GAP_MS` (a key per frame
-//! batch, like a person pressing a remote; OK is followed by a short settle so its press commits),
-//! so `down down ok wait:1500 shot:x` does what it reads.
+//! steps, the button held between them (logical 1920x1080 coordinates). Tokens run in order, one
+//! key every `KEY_GAP_MS` (a key per frame batch, like a person pressing a remote; OK is followed
+//! by a short settle so its press commits), so `down down ok wait:1500 shot:x` does what it reads.
 //! The reply (`ok`, or `shot <path>` for each screenshot) is sent once the whole request ran.
 
 use plx_machine::machine::{InputEvent, Tick};

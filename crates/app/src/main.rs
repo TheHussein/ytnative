@@ -538,7 +538,7 @@ fn main() {
                                     if blanked {
                                         wake = true; // the waking key does nothing else
                                     } else {
-                                        color_key(&act, &mut rig, &mut d);
+                                        color_press(&act, &mut rig, &mut d, now);
                                     }
                                 }
                                 continue;
@@ -558,6 +558,7 @@ fn main() {
                     sdl::SDL_APP_WILLENTERBACKGROUND | sdl::SDL_APP_DIDENTERBACKGROUND => {
                         if foreground {
                             log("lifecycle: background");
+                            rig.mini_save();
                         }
                         foreground = false;
                         wl::release();
@@ -593,7 +594,7 @@ fn main() {
                                     if blanked {
                                         wake = true;
                                     } else {
-                                        color_key(&act, &mut rig, &mut d);
+                                        color_press(&act, &mut rig, &mut d, now);
                                     }
                                 }
                                 continue;
@@ -719,10 +720,22 @@ fn main() {
                         if paused == want_play {
                             rig.player.toggle_pause();
                         }
+                        // Someone is there: the page under the mini player lights up, and a
+                        // pause on a black page does not count as a window left paused.
+                        if rig.mini.on {
+                            rig.last_key_ms = now;
+                        }
                     }
-                    lounge::Action::Seek(ms) => rig.player.seek_to(ms),
+                    lounge::Action::Seek(ms) => {
+                        rig.player.seek_to(ms);
+                        if rig.mini.on {
+                            rig.last_key_ms = now;
+                        }
+                    }
                     lounge::Action::Stop => {
                         if in_player {
+                            // Also when a BACK is just taking the player to the mini player.
+                            rig.leave_stops = true;
                             close_player(&mut d);
                         } else if rig.mini.on {
                             rig.mini_close();
@@ -739,6 +752,7 @@ fn main() {
                         }
                         if rig.store.settings.lounge_close_on_disconnect {
                             if in_player {
+                                rig.leave_stops = true;
                                 close_player(&mut d);
                             } else if rig.mini.on {
                                 rig.mini_close();
@@ -758,6 +772,12 @@ fn main() {
                         };
                         inputs.push(input::key_input(sym, wcode, 1, tick));
                         inputs.push(input::key_input(sym, wcode, 0, tick));
+                        // The phone's keys come after the remote's were counted: they are keys
+                        // to the mini player's idle clock all the same (its page must not dim
+                        // while it is being used, and a black one wakes at the first of them).
+                        if rig.mini.on {
+                            rig.last_key_ms = now;
+                        }
                     }
                     lounge::Action::None => {}
                 }
@@ -946,12 +966,10 @@ fn main() {
             // An arrow that ran off the page's end toward the mini player's window: the window
             // takes the keys (the way to it without a colour button). Not scrolling to a list's
             // end with the wheel or the pointer.
-            if let Some(key) = r.stopped_arrow.filter(|_| remote_key && rig.mini.on && !rig.mini.focused && d.surfaces_up().is_empty()) {
-                if mini::toward(rig.store.settings.mini_corner, key) {
-                    rig.mini.focused = true;
-                    rig.mini.touched_ms = now;
-                    ui::animating();
-                }
+            if mini::arrow_focuses(&rig.mini, rig.store.settings.mini_corner, r.stopped_arrow, remote_key, !d.surfaces_up().is_empty()) {
+                rig.mini.focused = true;
+                rig.mini.touched_ms = now;
+                ui::animating();
             }
             // Video previews (Settings > Interface): after this pass's navigation, before the draw.
             preview::frame(
@@ -1037,6 +1055,8 @@ fn main() {
             }
         }
         log("ytnative: exit");
+        // A video still in the mini player ends here: where it was is remembered.
+        rig.mini_close();
         // On the TV: unload the video, then leave at once. Tearing SDL down crashed every exit
         // (SIGSEGV in libSDL2 on its timer thread while SDL_Quit and the libraries' exit
         // handlers freed what it used); the system releases the window, the bus and the rest
@@ -1051,13 +1071,28 @@ fn main() {
     }
 }
 
+/// A colour button with an action of its own was pressed. It never reaches the page's input, so
+/// under the mini player it is counted as a key here: a dimmed page lights up, and on a black
+/// one that is all the press does (its action would run unseen).
+fn color_press(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>, now: u32) {
+    if rig.mini.on {
+        let black = rig.mini.black();
+        rig.last_key_ms = now;
+        if black {
+            ui::animating();
+            return;
+        }
+    }
+    color_key(act, rig, d);
+}
+
 /// The mini player's share of this pass's input: its keys and its pointer events are taken out of
 /// `inputs` ([`mini::filter`]) and what they ask for is done.
 fn mini_input(inputs: &mut Vec<plx_machine::machine::InputEvent<u32>>, rig: &mut AppRig, d: &mut Dispatcher<YtHost>, now: u32) {
     let before = inputs.len();
     let (corner, size) = (rig.store.settings.mini_corner, rig.store.settings.mini_size);
     let surface_up = !d.surfaces_up().is_empty();
-    let black = rig.mini.on && rig.mini.scrim >= 1.0;
+    let black = rig.mini.black();
     for act in mini::filter(&mut rig.mini, corner, size, surface_up, black, now, inputs) {
         match act {
             // Dragged to another corner or size; remembered once the drag is over.
@@ -1338,11 +1373,7 @@ fn color_key(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>) {
         // The keys go to the mini player's window, or back to the page (not under a menu or a
         // panel, whose keys they are).
         "mini player" if rig.mini.on => {
-            // The button never reaches the page's input, so it is counted as a key here: a
-            // dimmed page lights up, and on a black one that is all the press does.
-            let black = rig.mini.scrim >= 1.0;
-            rig.last_key_ms = rig.now_ms;
-            if !black && d.surfaces_up().is_empty() {
+            if d.surfaces_up().is_empty() {
                 rig.mini.focused = !rig.mini.focused;
                 rig.mini.touched_ms = rig.now_ms;
             }

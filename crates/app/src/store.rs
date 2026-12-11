@@ -592,19 +592,22 @@ impl Store {
         self.feeds.values().flat_map(|f| f.cards.iter()).any(|c| c.video_id() == Some(video_id) && c.item.kind == ItemKind::Live)
     }
 
-    /// The position a video's card stands for, ms: YouTube's resume second when the card has
-    /// it, else its watched percentage of its duration badge (a whole percent: up to a minute
-    /// behind on a long video). Nothing up to 10% (opened and closed at once) or at 100%, as
-    /// SmartTube's `Video.getPositionFromPercentWatched`.
+    /// The position a video's card stands for, ms, as SmartTube's `Video.getPositionMs`: YouTube's
+    /// resume second when the card has one, else its watched percentage of its duration badge (a
+    /// whole percent: up to a minute behind on a long video), nothing up to 10% (opened and
+    /// closed at once) or at 100% (`getPositionFromPercentWatched`).
     pub fn resume_point(&self, video_id: &str) -> Option<u64> {
         let card = self.feeds.values().flat_map(|f| f.cards.iter()).find(|c| c.video_id() == Some(video_id))?;
+        let dur = parse_duration(card.item.badge.as_deref()?);
+        let exact = card.item.resume_secs.map(|s| s * 1000).filter(|ms| dur.is_none_or(|d| *ms < d));
+        if exact.is_some() {
+            return exact;
+        }
         let pct = card.item.progress? as u64;
         if !(11..100).contains(&pct) {
             return None;
         }
-        let dur = parse_duration(card.item.badge.as_deref()?)?;
-        let exact = card.item.resume_secs.map(|s| s * 1000).filter(|ms| *ms < dur);
-        Some(exact.unwrap_or(dur * pct / 100))
+        Some(dur? * pct / 100)
     }
 
     /// The cards of "Continue watching" (nothing while the setting is off).
@@ -1051,6 +1054,10 @@ mod tests {
         assert_eq!(st.resume_point("exact"), Some(1_000_000), "YouTube's second");
         assert_eq!(st.resume_point("pct"), Some(984_000), "41% of 40 minutes");
         assert_eq!(st.resume_point("past"), Some(984_000), "a second past the end is not believed");
+        // YouTube's second counts even under 10% (only the percentage is ignored there).
+        let early = Item { badge: Some("40:00".into()), resume_secs: Some(90), ..video("early", Some(4)) };
+        st.apply(&FeedKey::Section(Section::History), Page { shelves: vec![Shelf { items: vec![early], ..Default::default() }], ..Default::default() }, false);
+        assert_eq!(st.resume_point("early"), Some(90_000));
         // Played here since: the card stands for this TV's record, YouTube's second is older.
         st.resume.set_position("exact", 1500, 2400);
         st.refresh_local_progress(Some("exact"));

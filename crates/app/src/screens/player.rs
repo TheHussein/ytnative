@@ -30,7 +30,7 @@ const WCODE_PAUSE: u32 = 72;
 const WCODE_PLAYPAUSE: u32 = 261;
 const WCODE_FF: u32 = 451;
 const WCODE_RW: u32 = 452;
-const WCODE_STOP: [u32; 3] = [120, 260, 413];
+pub(crate) const WCODE_STOP: [u32; 3] = [120, 260, 413];
 const WCODE_CH_UP: u32 = 300;
 const WCODE_CH_DOWN: u32 = 301;
 

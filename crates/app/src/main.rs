@@ -27,6 +27,8 @@ mod lounge;
 mod net;
 #[cfg_attr(windows, allow(dead_code))] // applied by the TV player only
 mod loudness;
+#[allow(dead_code)] // the host and the main loop apply these rules
+mod mini;
 mod next_up;
 mod play_queue;
 mod playback_rules;

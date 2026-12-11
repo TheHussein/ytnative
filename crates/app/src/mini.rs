@@ -194,6 +194,20 @@ pub fn closes_paused(scrim: f32, idle_ms: u32, black_after_ms: u32, paused: bool
     paused && scrim >= 1.0 && idle_ms >= black_after_ms
 }
 
+/// The app is in front again with the window up: its video plays on when it was the app going
+/// behind another one that paused it (`away_paused`) and it is still paused. A video the viewer
+/// paused before leaving stays paused, and one that ended or failed meanwhile is not played.
+pub fn resumes_on_return(on: bool, away_paused: bool, paused: bool) -> bool {
+    on && away_paused && paused
+}
+
+/// A video whose decoder the TV took back starts again paused when it was paused then
+/// (`revoked_paused`), unless that pause was only the app's own for the background under a
+/// window (`on`, `away_paused`): nothing shows a paused window for what it is, so it plays.
+pub fn restarts_paused(revoked_paused: bool, on: bool, away_paused: bool) -> bool {
+    revoked_paused && !(on && away_paused)
+}
+
 /// How dark the page under the window is (0 clear, 1 black) after `idle_ms` without a key: a
 /// page that stays lit under a playing video would burn into an OLED panel. Dimmed after half
 /// a minute and black at the idle blank's time (`black_after_ms`); with the keys on the window
@@ -1251,6 +1265,24 @@ mod tests {
         assert!(Mini { scrim: 1.0, ..up() }.black());
         assert!(!Mini { scrim: 0.55, ..up() }.black());
         assert!(!Mini { scrim: 1.0, ..Mini::default() }.black(), "no window, nothing to wake");
+    }
+
+    #[test]
+    fn back_in_front_only_the_apps_own_pause_is_undone() {
+        assert!(resumes_on_return(true, true, true));
+        assert!(!resumes_on_return(true, false, true), "the viewer paused it before leaving");
+        assert!(!resumes_on_return(true, true, false), "ended, failed or starting again: nothing to play on");
+        assert!(!resumes_on_return(false, true, true), "the player's page keeps its video paused");
+        // The decoder taken back meanwhile: the same answer for the restart.
+        assert!(!restarts_paused(true, true, true), "paused by the app under a window: it plays");
+        assert!(restarts_paused(true, true, false), "paused by the viewer: paused again");
+        assert!(restarts_paused(true, false, true), "the player's page finds it paused, as before");
+        assert!(restarts_paused(true, false, false));
+        for on in [false, true] {
+            for away in [false, true] {
+                assert!(!restarts_paused(false, on, away), "it was playing");
+            }
+        }
     }
 
     #[test]

@@ -476,6 +476,11 @@ struct QueueWindow {
     infinite: Option<bool>,
 }
 
+/// No rectangle the picture is ever placed at: as `video_applied`, the next frame places it anew.
+const REPLACE: [i32; 4] = [i32::MIN; 4];
+/// How long after a return to the front the mini player's picture is placed a second time.
+const REPLACE_AFTER_MS: u32 = 700;
+
 pub struct AppRig {
     /// Video window: where it is going, where it is (animated), what was last applied.
     video_target: [f32; 4],
@@ -570,6 +575,13 @@ pub struct AppRig {
     /// A video restarted after the TV took the decoder back while it was paused: paused again
     /// as soon as it plays, so the viewer finds it as they left it.
     restart_paused: Option<String>,
+    /// The playing video was paused because the app went behind another one, not by the viewer
+    /// (the frame loop sets it; a return to the front, a phone's pause or the window closing clear it).
+    pub away_paused: bool,
+    /// When the mini player's picture is placed once more after a return to the front: the
+    /// placement made in the very frame of the return may come before the compositor has the
+    /// app's surfaces up again.
+    replace_at: Option<u32>,
     /// The video that has played since it started (a playback error after that is retried), and
     /// the video already retried once after an error, so a lasting fault ends in the error.
     played: Option<String>,
@@ -680,6 +692,8 @@ impl AppRig {
             system_restart: None,
             decoder_restart: None,
             restart_paused: None,
+            away_paused: false,
+            replace_at: None,
             played: None,
             error_retried: None,
             restart_rate: None,
@@ -1359,6 +1373,12 @@ impl AppRig {
             }
             crate::ui::animating();
         }
+        if self.replace_at.is_some_and(|t| now_ms.wrapping_sub(t) as i32 >= 0) {
+            self.replace_at = None;
+            if self.mini.on {
+                self.video_applied = REPLACE;
+            }
+        }
         self.place_video();
         self.player_view = self.player.status.lock().unwrap().clone();
         self.player_view.quality_pick = self.quality_pick.as_ref().filter(|(v, _)| *v == self.player_view.video_id).map_or(0, |(_, h)| *h);
@@ -1420,7 +1440,8 @@ impl AppRig {
                 // once the frame loop has taken the restart, that retry started the video a
                 // second time (from its saved resume point, not from here).
                 self.played = None;
-                self.restart_paused = paused.then(|| v.clone());
+                // (Under the mini player a pause that was only the app's own does not count.)
+                self.restart_paused = crate::mini::restarts_paused(paused, self.mini.on, self.away_paused).then(|| v.clone());
                 self.decoder_restart = Some((v, self.current_playlist.clone()));
             }
         }
@@ -2002,6 +2023,9 @@ impl AppRig {
         self.mini.hover = false;
         self.mini.expanding = None;
         self.mini.ended_handled = false;
+        if !on {
+            self.away_paused = false;
+        }
         self.player_view.mini = on.then_some(self.mini.now);
         crate::textin::set_mini(on);
     }
@@ -2095,6 +2119,43 @@ impl AppRig {
         if self.mini.on {
             self.save_position();
         }
+    }
+
+    /// The app is in front again (`away`: it was behind another one, not just told so twice).
+    /// With the mini player up, whatever the time away did to its window is undone: the picture
+    /// is placed again (the compositor may have dropped the placement), a video the app itself
+    /// paused for the background plays on (a window shows no paused state unless it is in use,
+    /// and a paused picture may have gone black), and the window's frame shows for a moment, so
+    /// a video the viewer had paused is seen to be paused. A decoder taken back meanwhile is
+    /// the frame loop's to restart (`decoder_restart`).
+    pub fn mini_return(&mut self, away: bool) {
+        let away_paused = std::mem::take(&mut self.away_paused);
+        if !self.mini.on || !away {
+            return;
+        }
+        let paused = self.player_view.phase == Phase::Paused;
+        let resume = crate::mini::resumes_on_return(true, away_paused, paused);
+        // The restart of a video whose decoder was taken while the app had it paused plays too.
+        if away_paused {
+            self.restart_paused = None;
+        }
+        let phase = match &self.player_view.phase {
+            Phase::Playing => "playing",
+            Phase::Paused if resume => "paused for the background: playing on",
+            Phase::Paused => "paused by the viewer",
+            Phase::Ended => "ended",
+            Phase::Failed(_) if self.decoder_restart.is_some() => "decoder taken: restarting",
+            Phase::Failed(_) => "failed",
+            _ => "loading",
+        };
+        crate::log(&format!("mini: back in front ({phase})"));
+        self.video_applied = REPLACE;
+        self.replace_at = Some(self.now_ms.wrapping_add(REPLACE_AFTER_MS));
+        if resume {
+            self.player.resume();
+        }
+        self.mini.touched_ms = self.now_ms;
+        crate::ui::animating();
     }
 
     /// The mini player closes: its video stops, its position saved.

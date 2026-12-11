@@ -107,6 +107,13 @@ impl Player {
         }
     }
 
+    pub fn resume(&mut self) {
+        let mut s = self.status.lock().unwrap();
+        if s.phase == Phase::Paused {
+            s.phase = Phase::Playing;
+        }
+    }
+
     pub fn toggle_pause(&mut self) {
         let mut s = self.status.lock().unwrap();
         s.phase = match s.phase {

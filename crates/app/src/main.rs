@@ -565,6 +565,9 @@ fn main() {
                     }
                     sdl::SDL_APP_DIDENTERFOREGROUND => {
                         log("lifecycle: foreground");
+                        // The mini player's video plays on and its picture is placed again; the
+                        // player's page keeps its video paused, as the viewer finds it.
+                        rig.mini_return(!foreground);
                         foreground = true;
                         viewer_back = true;
                         // The time away is not idle time in front of the app: no blank the moment
@@ -643,6 +646,7 @@ fn main() {
                 if bg_paused_at.is_none_or(|t| now.wrapping_sub(t) >= 1000) {
                     log("player: paused for the background");
                     rig.player.pause();
+                    rig.away_paused = true;
                     bg_paused_at = Some(now);
                 }
             } else {
@@ -719,6 +723,11 @@ fn main() {
                         let paused = rig.player_view.phase == player::Phase::Paused;
                         if paused == want_play {
                             rig.player.toggle_pause();
+                        }
+                        // A pause asked for from the phone is the viewer's own, also behind
+                        // another app: it is not undone when the app comes back.
+                        if !want_play {
+                            rig.away_paused = false;
                         }
                         // Someone is there: the page under the mini player lights up, and a
                         // pause on a black page does not count as a window left paused.

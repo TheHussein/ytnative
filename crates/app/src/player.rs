@@ -501,6 +501,18 @@ impl Player {
         });
     }
 
+    /// Plays a paused video on (nothing when it is not paused): the app is back in front with
+    /// the video it paused for the background in the mini player.
+    pub fn resume(&mut self) {
+        if self.status.lock().unwrap().phase != Phase::Paused {
+            return;
+        }
+        if self.feed.active() {
+            return self.feed.resume();
+        }
+        self.toggle_pause();
+    }
+
     pub fn toggle_pause(&mut self) {
         if self.feed.active() {
             return self.feed.toggle_pause();

@@ -535,8 +535,12 @@ impl Player {
     /// rectangle shows whole).
     pub fn set_video_rect(&mut self, r: Option<[i32; 4]>) {
         if r.is_none() && !self.acb {
-            let zoom = self.status.lock().unwrap().zoom;
-            if zoom != Zoom::Fit {
+            // (The crop is cut from the picture's size: not before that is known.)
+            let (zoom, sized) = {
+                let s = self.status.lock().unwrap();
+                (s.zoom, s.width > 0 && s.height > 0)
+            };
+            if zoom != Zoom::Fit && sized {
                 return self.set_zoom(zoom);
             }
         }

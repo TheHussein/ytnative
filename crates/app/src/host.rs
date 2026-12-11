@@ -2164,6 +2164,9 @@ impl AppRig {
     /// The app goes behind another one (or to the TV's home) with the mini player up: it may
     /// never come back, so where the video is now is remembered.
     pub fn mini_save(&mut self) {
+        // A key held as the app left is let go where the app does not see it: its release is
+        // not waited for any longer.
+        self.mini.swallow_up = None;
         // Left again before the pause of the last time away was reported: it is still the app's
         // own, and still to be undone at the next return.
         if self.resume_late.take().is_some() {
@@ -2210,7 +2213,7 @@ impl AppRig {
     /// was taken back has no pipeline to tell: the restart is told how to come back.
     pub fn phone_pause(&mut self, want_play: bool) {
         let view = &self.player_view;
-        let waiting = self.decoder_restart.as_ref().map(|(v, _)| v.clone()).filter(|v| crate::mini::phone_tells_restart(true, *v == view.video_id, matches!(view.phase, Phase::Failed(_))));
+        let waiting = self.decoder_restart.as_ref().map(|(v, _)| v.clone()).filter(|v| crate::mini::phone_tells_restart(self.mini.on, *v == view.video_id, matches!(view.phase, Phase::Failed(_))));
         if let Some(v) = waiting {
             let paused = crate::mini::restart_paused_after(want_play, self.mini.on, self.restart_paused.is_some());
             self.restart_paused = paused.then_some(v);

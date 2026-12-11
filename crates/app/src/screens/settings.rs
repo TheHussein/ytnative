@@ -154,10 +154,17 @@ fn label_of(it: &Item, s: &Settings) -> Option<&'static str> {
     }
 }
 
-fn cycle_key(k: &mut String, d: i32) {
+/// The next action for a colour button. "mini player" is offered only where there is one (`mini`:
+/// the setting is on and the TV can place the picture).
+fn cycle_key(k: &mut String, d: i32, mini: bool) {
     const A: &[&str] = &["none", "search", "settings", "accounts", "subtitles", "speed", "comments", "video info", "chapters", "screen off", "mini player"];
-    let i = A.iter().position(|x| *x == k).unwrap_or(0) as i32;
-    *k = A[((i + d).rem_euclid(A.len() as i32)) as usize].into();
+    let n = (A.len() - usize::from(!mini)) as i32;
+    let i = A[..n as usize].iter().position(|x| *x == k).unwrap_or(0) as i32;
+    *k = A[((i + d).rem_euclid(n)) as usize].into();
+}
+
+fn mini_offered(s: &Settings) -> bool {
+    s.mini_player && crate::mini::available()
 }
 
 /// A card-menu item's settings label ("Card menu: Play"): what a settings search finds.
@@ -551,10 +558,22 @@ fn all_items(page: SettingsPage, s: &Settings) -> Vec<Item> {
                 s.lounge_close_on_disconnect = !s.lounge_close_on_disconnect
             }),
             Opt("No watch history for videos started from the phone", |s| on_off(s.lounge_no_history), |s, _| s.lounge_no_history = !s.lounge_no_history),
-            Opt("Red button", |s| s.color_keys[0].clone(), |s, d| cycle_key(&mut s.color_keys[0], d)),
-            Opt("Green button", |s| s.color_keys[1].clone(), |s, d| cycle_key(&mut s.color_keys[1], d)),
-            Opt("Yellow button", |s| s.color_keys[2].clone(), |s, d| cycle_key(&mut s.color_keys[2], d)),
-            Opt("Blue button", |s| s.color_keys[3].clone(), |s, d| cycle_key(&mut s.color_keys[3], d)),
+            Opt("Red button", |s| s.color_keys[0].clone(), |s, d| {
+                let mini = mini_offered(s);
+                cycle_key(&mut s.color_keys[0], d, mini)
+            }),
+            Opt("Green button", |s| s.color_keys[1].clone(), |s, d| {
+                let mini = mini_offered(s);
+                cycle_key(&mut s.color_keys[1], d, mini)
+            }),
+            Opt("Yellow button", |s| s.color_keys[2].clone(), |s, d| {
+                let mini = mini_offered(s);
+                cycle_key(&mut s.color_keys[2], d, mini)
+            }),
+            Opt("Blue button", |s| s.color_keys[3].clone(), |s, d| {
+                let mini = mini_offered(s);
+                cycle_key(&mut s.color_keys[3], d, mini)
+            }),
             Opt("DNS over HTTPS (after restart)", |s| match s.doh.as_str() {
                 "cloudflare" => "Cloudflare".into(),
                 "google" => "Google".into(),
@@ -1469,12 +1488,22 @@ mod search_tests {
     #[test]
     fn a_colour_button_can_be_given_the_mini_player() {
         let mut k = String::from("screen off");
-        cycle_key(&mut k, 1);
+        cycle_key(&mut k, 1, true);
         assert_eq!(k, "mini player");
-        cycle_key(&mut k, 1);
+        cycle_key(&mut k, 1, true);
         assert_eq!(k, "none");
-        cycle_key(&mut k, -1);
+        cycle_key(&mut k, -1, true);
         assert_eq!(k, "mini player");
+        // Not where there is no mini player (the setting off, or a TV that cannot place it).
+        let mut k = String::from("screen off");
+        cycle_key(&mut k, 1, false);
+        assert_eq!(k, "none");
+        cycle_key(&mut k, -1, false);
+        assert_eq!(k, "screen off");
+        // One set so earlier moves on like any unknown value.
+        let mut k = String::from("mini player");
+        cycle_key(&mut k, 1, false);
+        assert_eq!(k, "search");
     }
 
     #[test]

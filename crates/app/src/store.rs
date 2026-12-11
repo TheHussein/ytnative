@@ -637,9 +637,33 @@ impl Store {
     /// The account's YouTube history was read: its unfinished videos (every device) go in
     /// "Continue watching". `None`: signed out (this TV's record only).
     pub fn set_continue_history(&mut self, history: Option<Vec<Item>>) {
+        if let Some(h) = &history {
+            self.sync_youtube_progress(h);
+        }
         self.continue_history = history.map(|h| continue_from_history(&h)).unwrap_or_default();
         self.played_since_history.clear();
         self.refresh_continue_row();
+    }
+
+    /// YouTube's history was read again: the cards loaded before it (Home kept from hours ago,
+    /// the video watched on a phone since) take its newer progress and resume second, so the
+    /// bar and where the video resumes are YouTube's latest, as on a freshly loaded card.
+    fn sync_youtube_progress(&mut self, history: &[Item]) {
+        for f in self.feeds.values_mut() {
+            let mut changed = false;
+            for c in f.cards.iter_mut() {
+                let Some(h) = history.iter().find(|h| h.id == c.item.id && h.progress.is_some()) else { continue };
+                if self.watched.contains(&c.item.id) || (c.item.progress, c.item.resume_secs) == (h.progress, h.resume_secs) {
+                    continue;
+                }
+                c.item.progress = h.progress;
+                c.item.resume_secs = h.resume_secs;
+                changed = true;
+            }
+            if changed {
+                f.gen += 1;
+            }
+        }
     }
 
     /// This TV's record changed (`resume`, the watched marks): the cards of `played` (the video
@@ -1044,6 +1068,22 @@ mod tests {
         assert_eq!(youtube_part(&st.resume, &st.cards(&home)[2].item), None);
     }
 
+    #[test]
+    fn history_read_again_updates_older_cards() {
+        let mut st = Store::new(Settings::default());
+        let home = FeedKey::Section(Section::Home);
+        st.apply(&home, home_page(), false);
+        st.watched.set(&["c".into()], true, 1);
+        let fresh = |id: &str| Item { resume_secs: Some(1500), ..video(id, Some(62)) };
+        // Watched on a phone since Home loaded: "a" moved on; "c" is marked watched here.
+        st.set_continue_history(Some(vec![fresh("a"), fresh("c"), video("b", None)]));
+        let card = |id: &str| st.cards(&home).iter().find(|c| c.item.id == id).unwrap().item.clone();
+        assert_eq!((card("a").progress, card("a").resume_secs), (Some(62), Some(1500)));
+        assert_eq!(card("b").progress, None, "no progress in the history: left as it was");
+        assert_ne!(card("c").resume_secs, Some(1500), "marked as watched here: stays full");
+    }
+
+    #[test]
     #[test]
     fn resume_point_to_the_second() {
         let mut st = Store::new(Settings::default());

@@ -1,2 +1,3 @@
+- Fixed: a video watched on another device resumes to the second where you stopped, not up to a minute before it (YouTube's exact resume point instead of its whole-percent progress)
 - New (experimental): Mini player. With "Mini player" on in Settings > Playback, BACK in the player keeps the video playing in a small corner window while you browse. The red button (or BACK just after) selects the window: Pause/Play, Full screen and Close buttons, and the Magic Remote can click them, drag the window to another corner or resize it. Off by default; expect rough edges and please report what you find. Not on webOS 4
 - Fixed: with Fill or Zoom chosen, closing the comments beside the video put the picture back to Fit

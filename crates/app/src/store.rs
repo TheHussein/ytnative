@@ -592,9 +592,10 @@ impl Store {
         self.feeds.values().flat_map(|f| f.cards.iter()).any(|c| c.video_id() == Some(video_id) && c.item.kind == ItemKind::Live)
     }
 
-    /// The position a video's card stands for: its watched percentage of its duration badge.
-    /// Nothing up to 10% (opened and closed at once) or at 100%, as SmartTube's
-    /// `Video.getPositionFromPercentWatched`.
+    /// The position a video's card stands for, ms: YouTube's resume second when the card has
+    /// it, else its watched percentage of its duration badge (a whole percent: up to a minute
+    /// behind on a long video). Nothing up to 10% (opened and closed at once) or at 100%, as
+    /// SmartTube's `Video.getPositionFromPercentWatched`.
     pub fn resume_point(&self, video_id: &str) -> Option<u64> {
         let card = self.feeds.values().flat_map(|f| f.cards.iter()).find(|c| c.video_id() == Some(video_id))?;
         let pct = card.item.progress? as u64;
@@ -602,7 +603,8 @@ impl Store {
             return None;
         }
         let dur = parse_duration(card.item.badge.as_deref()?)?;
-        Some(dur * pct / 100)
+        let exact = card.item.resume_secs.map(|s| s * 1000).filter(|ms| *ms < dur);
+        Some(exact.unwrap_or(dur * pct / 100))
     }
 
     /// The cards of "Continue watching" (nothing while the setting is off).
@@ -654,6 +656,8 @@ impl Store {
                     c.item.progress = p;
                     changed = true;
                 }
+                // YouTube's resume second is older than this TV's record now.
+                c.item.resume_secs = None;
             }
             if changed {
                 f.gen += 1;
@@ -1037,6 +1041,23 @@ mod tests {
         assert_eq!(youtube_part(&st.resume, &st.cards(&home)[2].item), None);
     }
 
+    #[test]
+    fn resume_point_to_the_second() {
+        let mut st = Store::new(Settings::default());
+        let home = FeedKey::Section(Section::Home);
+        let card = |id: &str, secs: Option<u64>| Item { badge: Some("40:00".into()), resume_secs: secs, ..video(id, Some(41)) };
+        let shelf = Shelf { title: "Recommended".into(), items: vec![card("exact", Some(1000)), card("pct", None), card("past", Some(9999))], ..Default::default() };
+        st.apply(&home, Page { shelves: vec![shelf], ..Default::default() }, false);
+        assert_eq!(st.resume_point("exact"), Some(1_000_000), "YouTube's second");
+        assert_eq!(st.resume_point("pct"), Some(984_000), "41% of 40 minutes");
+        assert_eq!(st.resume_point("past"), Some(984_000), "a second past the end is not believed");
+        // Played here since: the card stands for this TV's record, YouTube's second is older.
+        st.resume.set_position("exact", 1500, 2400);
+        st.refresh_local_progress(Some("exact"));
+        assert_eq!(st.resume_point("exact"), Some(1_488_000), "62% of 40 minutes, near this TV's 1500 s");
+    }
+
+    #[test]
     #[test]
     fn continue_watching_from_youtube_history() {
         let mut s = Settings::default();

@@ -3567,7 +3567,8 @@ mod edge_back_tests {
     }
 
     /// **An arrow that ran off the end is reported to the host**, press by press, without
-    /// becoming a dead press; one that moved the focus, an OK, and a frame with no key are not.
+    /// becoming a dead press; one that moved the focus or that the page acted on, the repeat of
+    /// a held one, an OK, and a frame with no key are not.
     #[test]
     fn an_arrow_into_the_end_of_a_list_is_reported_as_stopped() {
         let (mut d, mut rig) = booted();
@@ -3581,6 +3582,21 @@ mod edge_back_tests {
         assert_eq!(r.stopped_arrow, None, "it is one frame's report");
         let r = d.frame(&mut rig, tick(152), vec![key(Key::Ok, tick(152))], vec![], &mut NoTap);
         assert_eq!(r.stopped_arrow, None, "OK is not an arrow");
+        // LEFT follows the group's edge rule (the screen walks its own stack): it acted.
+        let r = d.frame(&mut rig, tick(192), vec![key(Key::Left, tick(192))], vec![], &mut NoTap);
+        assert!(probe(&d, id).contains("depth=2"), "{}", probe(&d, id));
+        assert_eq!(r.stopped_arrow, None, "an arrow that did something is not reported");
+        // A held arrow: only the press is reported, not its repeats.
+        let mut held = key(Key::Down, tick(232));
+        if let InputKind::Key { edge, .. } = &mut held.kind {
+            *edge = Edge::Repeat;
+        }
+        let r = d.frame(&mut rig, tick(232), vec![held], vec![], &mut NoTap);
+        assert_eq!(r.stopped_arrow, None, "a repeat is not a press");
+        // With no focus the arrow seats it (the first group's seat): the focus moved.
+        d.set_focus(None);
+        let r = d.frame(&mut rig, tick(272), vec![key(Key::Down, tick(272))], vec![], &mut NoTap);
+        assert_eq!(r.stopped_arrow, None, "an arrow that moved the focus is not reported");
         assert_eq!(d.take_dead_presses(), 0, "and none of it is a dead press");
     }
 

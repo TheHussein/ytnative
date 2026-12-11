@@ -583,7 +583,7 @@ pub struct Settings {
     /// manager.
     pub home_recommendations: bool,
     /// BACK in the player keeps the video playing in a small window over the page under it
-    /// (`mini.rs`), instead of stopping it.
+    /// (`mini.rs`), instead of stopping it. Off until chosen: an experiment.
     pub mini_player: bool,
     /// The corner the mini player's window sits in: 0 top left, 1 top right, 2 bottom left,
     /// 3 bottom right.
@@ -728,7 +728,7 @@ impl Default for Settings {
             ambient_mode: true,
             video_previews: false,
             home_recommendations: false,
-            mini_player: true,
+            mini_player: false,
             mini_corner: 3,
             mini_size: 1,
         }
@@ -935,18 +935,18 @@ mod tests {
     }
 
     #[test]
-    fn the_mini_player_is_on_bottom_right_and_medium_until_chosen() {
-        let fresh = |s: &Settings| (s.mini_player, s.mini_corner, s.mini_size) == (true, 3, 1);
+    fn the_mini_player_is_off_bottom_right_and_medium_until_chosen() {
+        let fresh = |s: &Settings| (s.mini_player, s.mini_corner, s.mini_size) == (false, 3, 1);
         assert!(fresh(&Settings::from_json(None)));
         assert!(fresh(&Settings::from_json(Some(serde_json::json!({})))));
         // A settings file saved before the mini player existed.
         assert!(fresh(&Settings::from_json(Some(serde_json::json!({"max_height": 720})))));
-        let mut s = Settings::from_json(Some(serde_json::json!({"mini_player": false, "mini_corner": 0, "mini_size": 2})));
-        assert_eq!((s.mini_player, s.mini_corner, s.mini_size), (false, 0, 2));
+        let mut s = Settings::from_json(Some(serde_json::json!({"mini_player": true, "mini_corner": 0, "mini_size": 2})));
+        assert_eq!((s.mini_player, s.mini_corner, s.mini_size), (true, 0, 2));
         // The choices come back from what is saved.
         s.mini_corner = 1;
         let back = Settings::from_json(Some(serde_json::to_value(&s).unwrap()));
-        assert_eq!((back.mini_player, back.mini_corner, back.mini_size), (false, 1, 2));
+        assert_eq!((back.mini_player, back.mini_corner, back.mini_size), (true, 1, 2));
         // A value that does not read (a hand edit) leaves the default, and the others stand.
         let odd = Settings::from_json(Some(serde_json::json!({"mini_corner": 900, "mini_size": 0})));
         assert_eq!((odd.mini_corner, odd.mini_size), (3, 0));

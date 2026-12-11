@@ -155,7 +155,7 @@ fn label_of(it: &Item, s: &Settings) -> Option<&'static str> {
 }
 
 fn cycle_key(k: &mut String, d: i32) {
-    const A: &[&str] = &["none", "search", "settings", "accounts", "subtitles", "speed", "comments", "video info", "chapters", "screen off"];
+    const A: &[&str] = &["none", "search", "settings", "accounts", "subtitles", "speed", "comments", "video info", "chapters", "screen off", "mini player"];
     let i = A.iter().position(|x| *x == k).unwrap_or(0) as i32;
     *k = A[((i + d).rem_euclid(A.len() as i32)) as usize].into();
 }
@@ -234,7 +234,17 @@ fn sb(a: SbAction) -> String {
 }
 const SB: &[SbAction] = &[SbAction::Off, SbAction::Skip, SbAction::SkipWithToast, SbAction::Ask];
 
+/// A page's rows on this TV.
 fn items(page: SettingsPage, s: &Settings) -> Vec<Item> {
+    let mut v = all_items(page, s);
+    // Not where the picture cannot be placed in a window (webOS 4): BACK stops the video there.
+    if !crate::mini::available() {
+        v.retain(|it| !matches!(it, Item::Opt("Mini player", ..)));
+    }
+    v
+}
+
+fn all_items(page: SettingsPage, s: &Settings) -> Vec<Item> {
     use Item::*;
     match page {
         SettingsPage::Blocked if s.blocked_channels.is_empty() => vec![Info("No blocked channels", |_| String::new())],
@@ -307,6 +317,7 @@ fn items(page: SettingsPage, s: &Settings) -> Vec<Item> {
             }),
             Opt("Player style", |s| s.player_style.label().into(), |s, d| s.player_style = cycle(PlayerStyle::ALL, s.player_style, d)),
             Opt("When a video ends", |s| s.playback_mode.label().into(), |s, d| s.playback_mode = cycle(PlaybackMode::ALL, s.playback_mode, d)),
+            Opt("Mini player", |s| on_off(s.mini_player), |s, _| s.mini_player = !s.mini_player),
             Opt("Default speed", |s| format!("{}x", s.speed), |s, d| {
                 let i = crate::settings::speed_index(s.speed) as i32;
                 s.speed = SPEEDS[((i + d).rem_euclid(SPEEDS.len() as i32)) as usize];
@@ -1450,6 +1461,20 @@ mod search_tests {
         assert!(find("s\u{e9}ek st\u{e9}p", &s).iter().any(|h| h.2 == "Seek step"));
         assert!(find("  ", &s).is_empty());
         assert!(find("no option is called this", &s).is_empty());
+        // The mini player's switch, only where the TV can place the picture (the simulator can).
+        let hits = find("mini player", &s);
+        assert_eq!(hits.iter().any(|h| h.0 == SettingsPage::Playback && h.2 == "Mini player"), crate::mini::available(), "{hits:?}");
+    }
+
+    #[test]
+    fn a_colour_button_can_be_given_the_mini_player() {
+        let mut k = String::from("screen off");
+        cycle_key(&mut k, 1);
+        assert_eq!(k, "mini player");
+        cycle_key(&mut k, 1);
+        assert_eq!(k, "none");
+        cycle_key(&mut k, -1);
+        assert_eq!(k, "mini player");
     }
 
     #[test]

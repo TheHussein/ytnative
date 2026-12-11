@@ -175,9 +175,21 @@ pub fn empty_state(p: Painter, m: &dyn plx_machine::machine::Measure, feed: Opti
     }
 }
 
-/// A transient message at the bottom of the screen.
+/// A transient message at the bottom of the screen; above the mini player's window when that
+/// sits in a bottom corner (the window is a hole in the page: a message over it would be cut).
 pub fn toast(p: Painter, cx: &Cx<'_, YtHost>) {
-    toast_at(p, cx, 960.0);
+    let s = &cx.views.store.settings;
+    toast_at(p, cx, toast_top(cx.views.player.mini.is_some(), s.mini_corner, s.mini_size));
+}
+
+/// Where [`toast`] draws: by where the mini player's window rests, not where it is while it
+/// shrinks into its corner.
+fn toast_top(mini: bool, corner: u8, size: u8) -> f32 {
+    if mini && corner.min(3) & 2 == 2 {
+        crate::mini::rect(corner, size)[1] - 86.0
+    } else {
+        960.0
+    }
 }
 
 /// [`toast`] with its top at `y` (the player raises it above its controls).
@@ -229,6 +241,26 @@ fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     let doy = (153 * mp + 2) / 5 + d as i64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+#[cfg(test)]
+mod toast_tests {
+    #[test]
+    fn a_toast_clears_the_mini_player_in_a_bottom_corner() {
+        use super::toast_top;
+        assert_eq!(toast_top(false, 3, 1), 960.0);
+        // Top corners: the window is nowhere near.
+        assert_eq!(toast_top(true, 0, 2), 960.0);
+        assert_eq!(toast_top(true, 1, 2), 960.0);
+        // Bottom corners: the pill (70 high) ends 16 above the window, whatever its size.
+        for corner in [2, 3] {
+            for size in 0..3 {
+                let top = toast_top(true, corner, size);
+                assert_eq!(top + 70.0 + 16.0, crate::mini::rect(corner, size)[1]);
+                assert!(top > 400.0);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

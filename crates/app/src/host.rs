@@ -2014,6 +2014,15 @@ impl AppRig {
         self.set_mini(true);
         // No page is left to answer the queue's loads; they need no answer.
         self.queue_from = Some(MachineId::Nav);
+        // Once per run: which button moves the keys to the window (the first colour button
+        // with no action or with this one); none set so, nothing is said.
+        if !std::mem::replace(&mut self.mini.hinted, true) {
+            const BUTTONS: [&str; 4] = ["Red button", "Green button", "Yellow button", "Blue button"];
+            if let Some(i) = self.store.settings.color_keys.iter().position(|k| k == "none" || k == "mini player") {
+                let msg = format!("{}: {}", crate::i18n::tr(BUTTONS[i]), crate::i18n::tr("Mini player"));
+                self.store.toast(msg, self.now_ms);
+            }
+        }
     }
 
     /// A screen asks for `video_id` while the mini player is up. Its own video, still playing:

@@ -2088,9 +2088,11 @@ impl AppRig {
     }
 
     /// The player page that takes the mini player's video back to the full screen (its Play is
-    /// answered by adopting the playback).
+    /// answered by adopting the playback). None while the next video is still being looked up
+    /// and the player does not know what it plays.
     pub fn mini_expand_arg(&self) -> Option<YtArg> {
-        self.mini.on.then(|| YtArg::Player { video_id: self.player_view.video_id.clone(), playlist: self.current_playlist.clone() })
+        let video_id = self.player_view.video_id.clone();
+        (self.mini.on && !video_id.is_empty()).then(|| YtArg::Player { video_id, playlist: self.current_playlist.clone() })
     }
 
     /// The mini player's clocks, once per pass of the main loop: its window gives the keys back,

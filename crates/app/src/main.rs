@@ -825,7 +825,12 @@ fn main() {
             // The mini player's keys and pointer, whatever sent them (the remote, a phone, the
             // dev remote), before the page sees them; then its clocks.
             mini_input(&mut inputs, &mut rig, &mut d, now);
-            rig.mini_tick(now, dt * 1000.0);
+            // Not behind another app: the video is paused there and no key comes, which is
+            // not the viewer leaving a paused window alone (it would close, and a decoder
+            // taken back meanwhile would have nothing to restart).
+            if foreground {
+                rig.mini_tick(now, dt * 1000.0);
+            }
             if std::env::var_os("YTNATIVE_PTR_DEBUG").is_some() {
                 for e in &inputs {
                     if let plx_machine::machine::InputKind::Pointer { x, y, .. } | plx_machine::machine::InputKind::Click { x, y, .. } = e.kind {
@@ -1060,11 +1065,10 @@ fn mini_input(inputs: &mut Vec<plx_machine::machine::InputEvent<u32>>, rig: &mut
             }
             mini::Do::Close => rig.mini_close(),
             // The player's page asks for the video the window plays, and is given its playback.
-            mini::Do::Expand => {
-                if let Some(arg) = rig.mini_expand_arg() {
-                    d.request(MachineId::Nav, NavOp::Push(arg));
-                }
-            }
+            mini::Do::Expand => match rig.mini_expand_arg() {
+                Some(arg) => d.request(MachineId::Nav, NavOp::Push(arg)),
+                None => rig.mini.expanding = None, // nothing opens: no key is held back for it
+            },
         }
     }
     // What was taken changed the window, not the page: a frame is due all the same.
@@ -1301,11 +1305,15 @@ fn color_key(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>) {
         // The keys go to the mini player's window, or back to the page (not under a menu or a
         // panel, whose keys they are).
         "mini player" if rig.mini.on => {
-            if d.surfaces_up().is_empty() {
+            // The button never reaches the page's input, so it is counted as a key here: a
+            // dimmed page lights up, and on a black one that is all the press does.
+            let black = rig.mini.scrim >= 1.0;
+            rig.last_key_ms = rig.now_ms;
+            if !black && d.surfaces_up().is_empty() {
                 rig.mini.focused = !rig.mini.focused;
                 rig.mini.touched_ms = rig.now_ms;
-                ui::animating();
             }
+            ui::animating();
         }
         "mini player" if !rig.player.active() => rig.store.toast = Some(("No video is playing".into(), rig.now_ms + 2500)),
         _ => {}

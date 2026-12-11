@@ -923,13 +923,17 @@ fn main() {
             } else if input_echo > 0 {
                 input_echo -= 1;
             }
+            // A key of a remote among this pass's input (the wheel and the pointer resting at an
+            // edge scroll with arrows that carry no code).
+            let remote_key = inputs.iter().any(|e| matches!(e.kind, plx_machine::machine::InputKind::Key { sym, wcode, .. } if sym != 0 || wcode != 0));
             let step_t0 = Instant::now();
             let r = d.frame_with(&mut rig, tick, inputs, results, &mut NoTap, false);
             perf.step(step_t0.elapsed().as_micros() as u64);
             d.prune(&r.unmounted);
             // An arrow that ran off the page's end toward the mini player's window: the window
-            // takes the keys (the way to it without a colour button).
-            if let Some(key) = r.stopped_arrow.filter(|_| rig.mini.on && !rig.mini.focused && d.surfaces_up().is_empty()) {
+            // takes the keys (the way to it without a colour button). Not scrolling to a list's
+            // end with the wheel or the pointer.
+            if let Some(key) = r.stopped_arrow.filter(|_| remote_key && rig.mini.on && !rig.mini.focused && d.surfaces_up().is_empty()) {
                 if mini::toward(rig.store.settings.mini_corner, key) {
                     rig.mini.focused = true;
                     rig.mini.touched_ms = now;

@@ -19,10 +19,17 @@ const DIM_AFTER_MS: u32 = 30_000;
 /// The window's frame stays this long after the last key or pointer move over it, then fades.
 const CHROME_MS: u32 = 3_000;
 const CHROME_FADE_MS: u32 = 400;
+/// The buttons fade out over this long once the window is neither focused nor under the pointer.
+const ROW_FADE_MS: f32 = 200.;
 /// The window gives the keys back after this long without one.
 const FOCUS_MS: u32 = 6_000;
-/// The side of the close button in the window's top right corner (pointer only).
-pub const CLOSE_ZONE: f32 = 44.;
+/// The side of a button on the window, for each of its sizes: fixed, so that a window easing
+/// to another size does not draw its icons anew at every width on the way.
+const BUTTON_SIDES: [f32; 3] = [44., 52., 64.];
+/// The row of buttons stands this far above the strip along the window's bottom edge.
+const BUTTON_LIFT: f32 = 4.;
+/// The play/pause key's code: what the window's first button asks for.
+const TOGGLE: u32 = 261;
 /// The pointer's button held and moved no farther than this is a click; past it, a drag.
 const CLICK_SLOP: f32 = 24.;
 /// The width of the strips along the window's two inner edges (those facing the middle of the
@@ -113,8 +120,10 @@ pub enum KeyAct {
     Focus,
     /// The keys go back to the page.
     Unfocus,
-    /// Back to the full-screen player.
-    Expand,
+    /// OK on the window: the picked button is pressed ([`press`]).
+    Press,
+    /// An arrow on the window: the pick moves, or the keys go back ([`arrow`]).
+    Arrow(Key),
     /// The playback ends and the window goes.
     Close,
     /// A media key with this code: play, pause or the toggle.
@@ -133,7 +142,8 @@ fn colour(wcode: u32) -> bool {
 /// The media keys are the window's in every state. STOP closes it and a colour button moves
 /// the keys to it or back, unless a menu or panel is open (the keys are that one's then). The
 /// caller asks about a colour button only when it has no action of its own. With the keys, OK
-/// opens the player, BACK closes the window and an arrow hands the keys back.
+/// presses the picked button, BACK closes the window and an arrow moves the pick or hands the
+/// keys back ([`arrow`]).
 ///
 /// A repeat or release of a media, STOP or colour key is swallowed with its press. Those of OK,
 /// BACK and the arrows pass: their press may have been the page's (and the pointer's button
@@ -159,9 +169,9 @@ pub fn key(on: bool, focused: bool, surface_up: bool, key: Key, wcode: u32, down
         return KeyAct::Pass;
     }
     match key {
-        Key::Ok => KeyAct::Expand,
+        Key::Ok => KeyAct::Press,
         Key::Back => KeyAct::Close,
-        Key::Up | Key::Down | Key::Left | Key::Right => KeyAct::Unfocus,
+        Key::Up | Key::Down | Key::Left | Key::Right => KeyAct::Arrow(key),
         Key::Other => KeyAct::Pass,
     }
 }
@@ -175,6 +185,73 @@ pub fn toward(corner: u8, key: Key) -> bool {
         Key::Up => corner & 2 == 0,
         Key::Down => corner & 2 == 2,
         _ => false,
+    }
+}
+
+/// The buttons on the window, in the order they stand in, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// Play / pause; on a video that has ended, it plays again.
+    Pause,
+    /// Back to the full-screen player.
+    Expand,
+    /// The playback ends and the window goes.
+    Close,
+}
+
+pub const BUTTONS: [Button; 3] = [Button::Pause, Button::Expand, Button::Close];
+
+/// The buttons' squares in the window `r`, in the order of [`BUTTONS`]: a row centred above the
+/// bottom edge, clear of the strips a drag resizes the window by (and of the progress line).
+pub fn buttons(r: [f32; 4]) -> [[f32; 4]; 3] {
+    let side = BUTTON_SIDES[size_for(r[2]) as usize];
+    let gap = (side / 4.).round();
+    let x = r[0] + (r[2] - 3. * side - 2. * gap) / 2.;
+    let y = r[1] + r[3] - RESIZE_BAND - BUTTON_LIFT - side;
+    [0., 1., 2.].map(|i| [x + i * (side + gap), y, side, side])
+}
+
+/// The button of the window `r` under the point.
+pub fn button_at(r: [f32; 4], x: f32, y: f32) -> Option<Button> {
+    let at = buttons(r);
+    BUTTONS.into_iter().zip(at).find(|(_, b)| contains(*b, x, y)).map(|(b, _)| b)
+}
+
+/// What a button does when it is pressed, by OK or by a click.
+pub fn press(b: Button) -> Do {
+    match b {
+        Button::Pause => Do::Pause(TOGGLE),
+        Button::Expand => Do::Expand,
+        Button::Close => Do::Close,
+    }
+}
+
+/// What an arrow does on a window that has the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowAct {
+    /// This button is the picked one now.
+    Pick(Button),
+    /// Nothing: the arrow points at the screen's edge the window rests at.
+    Stay,
+    /// The keys go back to the page.
+    Unfocus,
+}
+
+/// An arrow on the window in `corner`, `pick` being its picked button. LEFT and RIGHT move the
+/// pick along the row and stop at its ends. An arrow that moves nothing (those two at an end,
+/// UP and DOWN always) hands the keys back when it points away from the window's corner, to
+/// the page; toward the corner there is nothing, and the window keeps the keys. An arrow that
+/// is no remote's key (`remote_key` false: the wheel) hands them back whichever way it points.
+pub fn arrow(corner: u8, pick: Button, key: Key, remote_key: bool) -> ArrowAct {
+    if !remote_key {
+        return ArrowAct::Unfocus;
+    }
+    let i = BUTTONS.iter().position(|b| *b == pick).unwrap_or(0);
+    match key {
+        Key::Left if i > 0 => ArrowAct::Pick(BUTTONS[i - 1]),
+        Key::Right if i + 1 < BUTTONS.len() => ArrowAct::Pick(BUTTONS[i + 1]),
+        _ if toward(corner, key) => ArrowAct::Stay,
+        _ => ArrowAct::Unfocus,
     }
 }
 
@@ -255,18 +332,14 @@ pub fn contains(r: [f32; 4], x: f32, y: f32) -> bool {
     x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
 }
 
-/// The close button's square in the window `r`: its top right corner.
-pub fn close_zone(r: [f32; 4]) -> [f32; 4] {
-    [r[0] + r[2] - CLOSE_ZONE, r[1], CLOSE_ZONE, CLOSE_ZONE]
-}
-
 /// The part of the window a point is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
     /// The picture: a click opens the player, a drag moves the window.
     Body,
-    /// The close button ([`close_zone`]); a drag from it moves the window like the picture.
-    Close,
+    /// One of the buttons ([`buttons`]): a click presses it, a drag from it moves the window
+    /// like the picture.
+    Button(Button),
     /// An inner edge: a drag resizes the window.
     Resize,
     Outside,
@@ -282,14 +355,13 @@ fn inner_edges(r: [f32; 4], corner: u8, x: f32, y: f32) -> [bool; 2] {
     [h, v]
 }
 
-/// The part of the window `r`, resting in `corner`, under the point. The close button comes
-/// before the edges it lies on (it is what is drawn there; bottom left, where it is the inner
-/// corner itself, the two edges beside it still resize).
+/// The part of the window `r`, resting in `corner`, under the point. (The buttons stand clear
+/// of the inner edges' strips.)
 pub fn zone(r: [f32; 4], corner: u8, x: f32, y: f32) -> Zone {
     if !contains(r, x, y) {
         Zone::Outside
-    } else if contains(close_zone(r), x, y) {
-        Zone::Close
+    } else if let Some(b) = button_at(r, x, y) {
+        Zone::Button(b)
     } else if inner_edges(r, corner, x, y) != [false, false] {
         Zone::Resize
     } else {
@@ -371,7 +443,7 @@ impl Grab {
     }
 
     /// The pointer is at the point now. Nothing until it has left [`CLICK_SLOP`]; then the
-    /// picture (or the close button) takes the window along, kept whole on the screen, and an
+    /// picture (or a button) takes the window along, kept whole on the screen, and an
     /// inner edge sets the size: the width the window would have with that edge under the
     /// pointer (the height through 16:9; the larger of the two at the inner corner), as the
     /// nearest of the three sizes.
@@ -424,6 +496,22 @@ fn let_go(m: &mut Mini, corner: &mut u8, size: &mut u8, out: &mut Vec<Do>) -> Op
     None
 }
 
+/// A button is pressed, by OK or by a click: what it asks for goes to `out`, and the window's
+/// own state follows (opening the player gives the keys back and holds the next ones; a close
+/// makes the rest of the pass the page's). Play / pause leaves the window as it is.
+fn pressed(m: &mut Mini, b: Button, now: u32, out: &mut Vec<Do>, on: &mut bool) {
+    match b {
+        Button::Pause => {}
+        Button::Expand => {
+            m.focused = false;
+            m.expanding = Some(now);
+        }
+        Button::Close => *on = false,
+    }
+    m.touched_ms = now;
+    out.push(press(b));
+}
+
 /// Takes the mini player's keys and pointer events out of one pass's `inputs`, before the page
 /// sees them, and returns what they ask for. `corner`, `size`: where the window rests
 /// ([`rect`]); `surface_up`: a menu or panel is open over the page; `black`: the page was dimmed to black
@@ -431,9 +519,9 @@ fn let_go(m: &mut Mini, corner: &mut u8, size: &mut u8, out: &mut Vec<Do>) -> Op
 ///
 /// A press taken here takes its repeats and its release with it, also when the window is gone
 /// by then (the release of the BACK that closed it must not reach the page). The pointer over
-/// the window is the window's: a card under it is neither hovered nor clicked. A click on the
-/// window opens the player, one on its close button closes it; held and moved, the pointer
-/// takes the window to another corner, or by an inner edge to another size ([`Grab`]).
+/// the window is the window's: a card under it is neither hovered nor clicked. A click on one
+/// of the window's buttons presses it and one elsewhere on it opens the player; held and moved,
+/// the pointer takes the window to another corner, or by an inner edge to another size ([`Grab`]).
 pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool, now: u32, inputs: &mut Vec<InputEvent<u32>>) -> Vec<Do> {
     let mut out = Vec::new();
     if !m.on && m.swallow_up.is_none() && m.grab.is_none() {
@@ -467,15 +555,8 @@ pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool,
                         return false;
                     }
                     match let_go(m, &mut corner, &mut size, &mut out) {
-                        Some(Zone::Close) => {
-                            out.push(Do::Close);
-                            on = false;
-                        }
-                        Some(_) => {
-                            m.focused = false;
-                            m.expanding = Some(now);
-                            out.push(Do::Expand);
-                        }
+                        Some(Zone::Button(b)) => pressed(m, b, now, &mut out, &mut on),
+                        Some(_) => pressed(m, Button::Expand, now, &mut out, &mut on),
                         None => {}
                     }
                     return false;
@@ -494,13 +575,17 @@ pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool,
                 match act {
                     KeyAct::Pass => return true,
                     KeyAct::Swallow => {}
-                    KeyAct::Focus => m.focused = true,
+                    KeyAct::Focus => m.focus(now),
                     KeyAct::Unfocus => m.focused = false,
-                    KeyAct::Expand => {
-                        m.focused = false;
-                        m.expanding = Some(now);
-                        out.push(Do::Expand);
+                    KeyAct::Press => {
+                        let pick = m.pick;
+                        pressed(m, pick, now, &mut out, &mut on);
                     }
+                    KeyAct::Arrow(k) => match arrow(corner, m.pick, k, sym != 0 || wcode != 0) {
+                        ArrowAct::Pick(b) => m.pick = b,
+                        ArrowAct::Stay => {}
+                        ArrowAct::Unfocus => m.focused = false,
+                    },
                     KeyAct::Close => {
                         out.push(Do::Close);
                         on = false;
@@ -533,6 +618,10 @@ pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool,
                         m.hover = !surface_up && contains(rect(corner, size), x, y);
                         if m.hover {
                             m.touched_ms = now;
+                            // The button under the pointer is the picked one.
+                            if let Some(b) = button_at(rect(corner, size), x, y) {
+                                m.pick = b;
+                            }
                         }
                         m.hover
                     }
@@ -574,7 +663,8 @@ pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool,
 /// The mini player's clocks, once per pass of the main loop (not per drawn frame: an idle page
 /// draws nothing, and the dimming must still begin). The window gives the keys back after a
 /// while without one, the page's dimming eases toward [`scrim`] over `dt_ms`, and the frame's
-/// opacity follows [`chrome_alpha`]. True while something is still changing (a frame is due).
+/// opacity follows [`chrome_alpha`]; the buttons come at once and fade when the window is let
+/// alone ([`Mini::in_use`]). True while something is still changing (a frame is due).
 pub fn tick(m: &mut Mini, now: u32, idle_ms: u32, black_after_ms: u32, dt_ms: f32) -> bool {
     if m.focused && now.wrapping_sub(m.touched_ms) > FOCUS_MS {
         m.focused = false;
@@ -600,6 +690,11 @@ pub fn tick(m: &mut Mini, now: u32, idle_ms: u32, black_after_ms: u32, dt_ms: f3
     let chrome = if m.focused || m.hover || m.grab.is_some() { 1.0 } else { chrome_alpha(now, m.touched_ms) };
     if m.chrome != chrome {
         m.chrome = chrome;
+        moving = true;
+    }
+    let row = if m.in_use() { 1.0 } else { 0.0 };
+    if m.row != row {
+        m.row = if row > m.row { row } else { m.row - (dt_ms / ROW_FADE_MS).min(m.row) };
         moving = true;
     }
     moving
@@ -635,12 +730,45 @@ pub struct Mini {
     pub expanding: Option<u32>,
     /// The opacity the window's frame is drawn at ([`tick`]).
     pub chrome: f32,
+    /// The button OK presses; the one under the pointer when it is over one.
+    pub pick: Button,
+    /// How much of the buttons shows (1 while the window is in use, then faded out; [`tick`]).
+    /// They are drawn at this times `chrome`.
+    pub row: f32,
+    /// The video was paused or ended when the host last looked: the play / pause button and the
+    /// pause bars follow it, so a change of it is worth a frame.
+    pub halted: bool,
 }
 
 impl Mini {
     /// The page under the window is dimmed to black: the input that wakes it does nothing else.
     pub fn black(&self) -> bool {
         self.on && self.scrim >= 1.0
+    }
+
+    /// The window takes the keys; OK is on play / pause first.
+    pub fn focus(&mut self, now: u32) {
+        self.focused = true;
+        self.pick = Button::Pause;
+        self.touched_ms = now;
+    }
+
+    /// The window has the keys or the pointer: its buttons show. Never otherwise (nothing
+    /// stays lit over a window nobody is using).
+    pub fn in_use(&self) -> bool {
+        self.focused || self.hover || self.grab.is_some()
+    }
+
+    /// The button drawn as the picked one, the window resting at `rest`: the one under the
+    /// pointer while the pointer is on the window (none beside the buttons, or once it drags the
+    /// window), else the keys' pick while the window has them.
+    pub fn lit(&self, rest: [f32; 4]) -> Option<Button> {
+        match self.grab {
+            Some(Grab { zone: Zone::Button(b), moved: false, .. }) => Some(b),
+            Some(_) => None,
+            None if self.hover => button_at(rest, self.pointer.0, self.pointer.1),
+            None => self.focused.then_some(self.pick),
+        }
     }
 
     /// The pointer is taking the window along: it is where the pointer has it, not easing
@@ -666,6 +794,9 @@ impl Default for Mini {
             pointer: (0., 0.),
             expanding: None,
             chrome: 0.0,
+            pick: Button::Pause,
+            row: 0.0,
+            halted: false,
         }
     }
 }
@@ -765,12 +896,12 @@ mod tests {
     }
 
     #[test]
-    fn with_the_keys_ok_expands_back_closes_and_an_arrow_hands_them_back() {
-        assert_eq!(key(true, true, false, Key::Ok, 0, true), KeyAct::Expand);
+    fn with_the_keys_ok_presses_back_closes_and_an_arrow_is_the_windows() {
+        assert_eq!(key(true, true, false, Key::Ok, 0, true), KeyAct::Press);
         assert_eq!(key(true, true, false, Key::Back, 0, true), KeyAct::Close);
         assert_eq!(key(true, true, false, Key::Back, 482, true), KeyAct::Close);
         for k in ARROWS {
-            assert_eq!(key(true, true, false, k, 0, true), KeyAct::Unfocus, "{k:?}");
+            assert_eq!(key(true, true, false, k, 0, true), KeyAct::Arrow(k), "{k:?}");
         }
         assert_eq!(key(true, true, false, Key::Other, 0, true), KeyAct::Pass);
         // Releases are the caller's to pair with the press it took: the pointer's button
@@ -863,6 +994,10 @@ mod tests {
     fn up() -> Mini {
         Mini { on: true, now: AT, ..Default::default() }
     }
+    /// The middle of a rectangle.
+    fn mid(r: [f32; 4]) -> (f32, f32) {
+        (r[0] + r[2] / 2., r[1] + r[3] / 2.)
+    }
     /// One pass of the filter; what was left for the page (as kinds) and what was asked for.
     fn pass(m: &mut Mini, surface_up: bool, black: bool, now: u32, evs: Vec<InputEvent<u32>>) -> (usize, Vec<Do>) {
         let mut evs = evs;
@@ -892,9 +1027,10 @@ mod tests {
     }
 
     #[test]
-    fn with_the_keys_ok_opens_the_player_once() {
+    fn ok_on_the_full_screen_button_opens_the_player_once() {
         let mut m = up();
         m.focused = true;
+        m.pick = Button::Expand;
         // The lounge sends the press and the release in one pass.
         assert_eq!(pass(&mut m, false, false, 100, vec![k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Expand]));
         assert!(!m.focused && m.swallow_up.is_none());
@@ -947,7 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_the_window_opens_the_player_and_one_on_its_corner_closes_it() {
+    fn a_click_on_the_window_opens_the_player_and_one_on_its_close_button_closes_it() {
         use crate::input::{click, pointer, release};
         let mut m = up();
         // Over the window: hovered, and not the card's under it.
@@ -958,9 +1094,9 @@ mod tests {
         // The release is an OK release with no code.
         assert_eq!(pass(&mut m, false, false, 50, vec![release(t(50))]), (0, vec![Do::Expand]));
         assert!(m.grab.is_none());
-        // The close button: the top right corner.
+        // The close button: the last of the row.
         let mut m = up();
-        let (x, y) = (AT[0] + AT[2] - 10., AT[1] + 10.);
+        let (x, y) = mid(buttons(AT)[2]);
         assert_eq!(pass(&mut m, false, false, 0, vec![pointer(x, y, t(0)), click(x, y, t(0)), release(t(0))]), (0, vec![Do::Close]));
         // Let go far from the press: neither (and still not the page's); the window went along.
         let mut m = up();
@@ -984,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn every_corners_window_has_its_close_button_and_two_inner_edges() {
+    fn every_corners_window_has_two_inner_edges() {
         for size in 0..3u8 {
             for corner in 0..4u8 {
                 let r = rect(corner, size);
@@ -992,7 +1128,9 @@ mod tests {
                 let (mx, my) = (x + w / 2., y + h / 2.);
                 let why = format!("corner {corner} size {size}");
                 assert_eq!(zone(r, corner, mx, my), Zone::Body, "{why}");
-                assert_eq!(zone(r, corner, x + w - 5., y + 5.), Zone::Close, "{why}");
+                // The outer corner is the picture's (the close button that was there is gone).
+                let (ox, oy) = (if corner & 1 == 1 { x + w - 5. } else { x + 5. }, if corner & 2 == 2 { y + h - 5. } else { y + 5. });
+                assert_eq!(zone(r, corner, ox, oy), Zone::Body, "{why}");
                 assert_eq!(zone(r, corner, x - 1., my), Zone::Outside, "{why}");
                 assert_eq!(zone(r, corner, mx, y + h), Zone::Outside, "{why}");
                 // The edges facing the middle of the screen resize; the outer ones are the picture.
@@ -1007,15 +1145,11 @@ mod tests {
                 assert_eq!((zone(r, corner, edge_x, my), zone(r, corner, past_x, my)), (Zone::Resize, Zone::Body), "{why}");
             }
         }
-        // The inner corner resizes, except bottom left, where the close button is on it.
-        for (corner, (cx, cy)) in [(0u8, (1., 1.)), (1, (0., 1.)), (3, (0., 0.))] {
+        // The inner corner resizes, in every corner.
+        for (corner, (cx, cy)) in [(0u8, (1., 1.)), (1, (0., 1.)), (2, (1., 0.)), (3, (0., 0.))] {
             let [x, y, w, h] = rect(corner, 1);
             assert_eq!(zone(rect(corner, 1), corner, x + (w - 6.) * cx + 3., y + (h - 6.) * cy + 3.), Zone::Resize, "corner {corner}");
         }
-        let [x, y, w, _] = rect(2, 1);
-        assert_eq!(zone(rect(2, 1), 2, x + w - 3., y + 3.), Zone::Close);
-        assert_eq!(zone(rect(2, 1), 2, x + w - 3., y + CLOSE_ZONE + 3.), Zone::Resize);
-        assert_eq!(zone(rect(2, 1), 2, x + w - CLOSE_ZONE - 3., y + 3.), Zone::Resize);
     }
 
     #[test]
@@ -1037,9 +1171,10 @@ mod tests {
         assert_eq!(g.drag(1600., 900.), Some(Pull::To(AT)));
         assert_eq!(g.release(AT), Drop::Moved(3));
         assert!(Grab::press(3, 1, 300., 300.).is_none(), "beside the window");
-        // From the close button a click closes and a drag moves.
-        let mut g = Grab::press(3, 1, AT[0] + AT[2] - 10., AT[1] + 10.).unwrap();
-        assert_eq!(g.release(AT), Drop::Click(Zone::Close));
+        // From a button a click presses it and a drag moves the window.
+        let (x, y) = mid(buttons(AT)[2]);
+        let mut g = Grab::press(3, 1, x, y).unwrap();
+        assert_eq!(g.release(AT), Drop::Click(Zone::Button(Button::Close)));
         assert!(matches!(g.drag(1000., 500.), Some(Pull::To(_))));
     }
 
@@ -1283,6 +1418,216 @@ mod tests {
                 assert!(!restarts_paused(false, on, away), "it was playing");
             }
         }
+    }
+
+    #[test]
+    fn the_buttons_fit_every_window_clear_of_each_other_and_of_the_edges() {
+        for corner in 0..4u8 {
+            for size in 0..3u8 {
+                let r = rect(corner, size);
+                let at = buttons(r);
+                let why = format!("corner {corner} size {size}");
+                for (i, b) in at.iter().enumerate() {
+                    let [bx, by, bw, bh] = *b;
+                    assert!(bw >= 40. && bw == bh, "{why}: a square the pointer can hit");
+                    // Inside the window, and off every edge by the resize strip's width: no
+                    // inner edge's strip in any corner, nor the progress line, is under one.
+                    assert!(bx >= r[0] + RESIZE_BAND && bx + bw <= r[0] + r[2] - RESIZE_BAND, "{why}");
+                    assert!(by >= r[1] + RESIZE_BAND && by + bh <= r[1] + r[3] - RESIZE_BAND, "{why}");
+                    // In the lower half, under where the pause bars are drawn.
+                    assert!(by > r[1] + r[3] * 0.62, "{why}");
+                    if i > 0 {
+                        assert!(bx >= at[i - 1][0] + at[i - 1][2] + 8., "{why}: apart from the one before");
+                        assert_eq!(by, at[i - 1][1], "{why}: one row");
+                    }
+                    let (x, y) = mid(*b);
+                    assert_eq!(button_at(r, x, y), Some(BUTTONS[i]), "{why}");
+                    assert_eq!(zone(r, corner, x, y), Zone::Button(BUTTONS[i]), "{why}");
+                    for (x, y) in [(bx, by), (bx + bw - 1., by), (bx, by + bh - 1.), (bx + bw - 1., by + bh - 1.)] {
+                        assert_eq!(zone(r, corner, x, y), Zone::Button(BUTTONS[i]), "{why}: its corners too");
+                    }
+                }
+                // The row is centred.
+                assert!(((at[0][0] - r[0]) - (r[0] + r[2] - at[2][0] - at[2][2])).abs() < 0.01, "{why}");
+                // Between two buttons, and beside the row: the picture.
+                assert_eq!(button_at(r, at[0][0] + at[0][2] + 2., at[0][1] + 5.), None, "{why}");
+                assert_eq!(zone(r, corner, at[0][0] - 2., at[0][1] + 5.), Zone::Body, "{why}");
+            }
+        }
+        // A window still shrinking from the full screen: the largest buttons, no larger.
+        assert_eq!(buttons(FULL)[0][2], buttons(rect(3, 2))[0][2]);
+        assert_eq!(BUTTONS, [Button::Pause, Button::Expand, Button::Close]);
+    }
+
+    #[test]
+    fn each_button_asks_for_its_own_action() {
+        assert_eq!(press(Button::Pause), Do::Pause(261), "the play/pause toggle");
+        assert_eq!(press(Button::Expand), Do::Expand);
+        assert_eq!(press(Button::Close), Do::Close);
+    }
+
+    #[test]
+    fn left_and_right_move_the_pick_and_stop_at_the_rows_ends() {
+        use ArrowAct::*;
+        for corner in 0..4u8 {
+            assert_eq!(arrow(corner, Button::Pause, Key::Right, true), Pick(Button::Expand));
+            assert_eq!(arrow(corner, Button::Expand, Key::Right, true), Pick(Button::Close));
+            assert_eq!(arrow(corner, Button::Close, Key::Left, true), Pick(Button::Expand));
+            assert_eq!(arrow(corner, Button::Expand, Key::Left, true), Pick(Button::Pause));
+            // At an end, and up or down from any button: back to the page when the arrow
+            // points away from the window's corner, nothing when it points at the screen's edge.
+            let dead = |key| if toward(corner, key) { Stay } else { Unfocus };
+            assert_eq!(arrow(corner, Button::Pause, Key::Left, true), dead(Key::Left), "corner {corner}");
+            assert_eq!(arrow(corner, Button::Close, Key::Right, true), dead(Key::Right), "corner {corner}");
+            for b in BUTTONS {
+                assert_eq!(arrow(corner, b, Key::Up, true), dead(Key::Up), "corner {corner}");
+                assert_eq!(arrow(corner, b, Key::Down, true), dead(Key::Down), "corner {corner}");
+                // The wheel's arrows carry no code: they give the keys back, as they always did.
+                for k in ARROWS {
+                    assert_eq!(arrow(corner, b, k, false), Unfocus);
+                }
+            }
+        }
+        // Bottom right, spelled out.
+        assert_eq!((arrow(3, Button::Pause, Key::Left, true), arrow(3, Button::Close, Key::Right, true)), (Unfocus, Stay));
+        assert_eq!((arrow(3, Button::Expand, Key::Up, true), arrow(3, Button::Expand, Key::Down, true)), (Unfocus, Stay));
+        assert_eq!((arrow(0, Button::Pause, Key::Left, true), arrow(0, Button::Close, Key::Right, true)), (Stay, Unfocus));
+    }
+
+    #[test]
+    fn with_the_keys_ok_presses_the_picked_button() {
+        const RIGHT: u32 = 79 | ARROW;
+        const LEFT: u32 = 80 | ARROW;
+        // The red button: the keys are the window's, and OK is on play / pause.
+        let mut m = up();
+        m.pick = Button::Close; // left there by the pointer, earlier
+        assert_eq!(pass(&mut m, false, false, 10, vec![k(0, 403, 1), k(0, 403, 0)]), (0, vec![]));
+        assert!(m.focused && m.pick == Button::Pause);
+        assert_eq!(m.lit(AT), Some(Button::Pause));
+        // OK pauses and plays, and the window keeps the keys.
+        assert_eq!(pass(&mut m, false, false, 20, vec![k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Pause(261)]));
+        assert_eq!(pass(&mut m, false, false, 30, vec![k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Pause(261)]));
+        assert!(m.focused && m.on && m.expanding.is_none() && m.touched_ms == 30);
+        // RIGHT twice: close. A third RIGHT (the screen's edge is there) changes nothing, and
+        // none of them moves the page.
+        assert_eq!(pass(&mut m, false, false, 40, vec![k(RIGHT, 0, 1), k(RIGHT, 0, 0)]), (0, vec![]));
+        assert_eq!(m.pick, Button::Expand);
+        assert_eq!(pass(&mut m, false, false, 50, vec![k(RIGHT, 0, 1), k(RIGHT, 0, 0)]), (0, vec![]));
+        assert_eq!(pass(&mut m, false, false, 60, vec![k(RIGHT, 0, 1), k(RIGHT, 0, 0x101), k(RIGHT, 0, 0)]), (0, vec![]));
+        assert!(m.focused && m.pick == Button::Close && m.touched_ms == 60, "every key restarts the lapse");
+        assert_eq!(pass(&mut m, false, false, 70, vec![k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Close]));
+        // LEFT comes back along the row, and from its first button hands the keys back.
+        let mut m = up();
+        m.focus(0);
+        m.pick = Button::Close;
+        assert_eq!(pass(&mut m, false, false, 0, vec![k(LEFT, 0, 1), k(LEFT, 0, 0), k(LEFT, 0, 1), k(LEFT, 0, 0)]), (0, vec![]));
+        assert!(m.focused && m.pick == Button::Pause);
+        assert_eq!(pass(&mut m, false, false, 0, vec![k(LEFT, 0, 1), k(LEFT, 0, 0)]), (0, vec![]));
+        assert!(!m.focused);
+        // The full screen button: the player opens and the keys are given back.
+        let mut m = up();
+        m.focus(0);
+        assert_eq!(pass(&mut m, false, false, 5, vec![k(RIGHT, 0, 1), k(RIGHT, 0, 0), k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Expand]));
+        assert!(!m.focused && m.expanding == Some(5));
+        // The wheel on a window with the keys: they go back, the pick stays.
+        let mut m = up();
+        m.focus(0);
+        assert_eq!(pass(&mut m, false, false, 0, crate::input::wheel(-1, t(0))), (0, vec![]));
+        assert!(!m.focused && m.pick == Button::Pause);
+        // Every way to the keys starts on play / pause.
+        m.pick = Button::Expand;
+        m.focus(7);
+        assert_eq!((m.focused, m.pick, m.touched_ms), (true, Button::Pause, 7));
+    }
+
+    #[test]
+    fn a_click_on_a_button_presses_it_and_one_beside_them_opens_the_player() {
+        use crate::input::{click, drag, pointer, release};
+        let at = buttons(AT);
+        // Play / pause: the window stays as it is, and can be clicked again.
+        let mut m = up();
+        let (x, y) = mid(at[0]);
+        assert_eq!(pass(&mut m, false, false, 0, vec![pointer(x, y, t(0))]), (0, vec![]));
+        assert!(m.hover && m.in_use() && m.lit(AT) == Some(Button::Pause));
+        assert_eq!(pass(&mut m, false, false, 10, vec![click(x, y, t(10))]), (0, vec![]));
+        assert_eq!(m.lit(AT), Some(Button::Pause), "held");
+        assert_eq!(pass(&mut m, false, false, 20, vec![release(t(20))]), (0, vec![Do::Pause(261)]));
+        assert!(m.on && m.hover && !m.focused && m.expanding.is_none() && m.grab.is_none() && m.touched_ms == 20);
+        assert_eq!(pass(&mut m, false, false, 30, vec![click(x, y, t(30)), release(t(30))]), (0, vec![Do::Pause(261)]));
+        // Full screen, and close.
+        let (x, y) = mid(at[1]);
+        assert_eq!(pass(&mut m, false, false, 40, vec![pointer(x, y, t(40))]), (0, vec![]));
+        assert_eq!((m.pick, m.lit(AT)), (Button::Expand, Some(Button::Expand)), "under the pointer: the pick");
+        assert_eq!(pass(&mut m, false, false, 50, vec![click(x, y, t(50)), release(t(50))]), (0, vec![Do::Expand]));
+        assert_eq!(m.expanding, Some(50));
+        let mut m = up();
+        let (x, y) = mid(at[2]);
+        assert_eq!(pass(&mut m, false, false, 0, vec![pointer(x, y, t(0)), click(x, y, t(0)), release(t(0))]), (0, vec![Do::Close]));
+        // Beside the buttons (between two of them too) the window is the picture: no button
+        // is lit, the pick stays, and a click opens the player.
+        let mut m = up();
+        let (x, y) = (at[0][0] + at[0][2] + 3., at[0][1] + 10.);
+        assert_eq!(pass(&mut m, false, false, 0, vec![pointer(x, y, t(0))]), (0, vec![]));
+        assert!(m.hover && m.in_use() && m.lit(AT).is_none());
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(x, y, t(0)), release(t(0))]), (0, vec![Do::Expand]));
+        // A button held and moved past the click's reach takes the window along: no press.
+        let mut m = up();
+        let (x, y) = mid(at[0]);
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(x, y, t(0)), drag(x - 10., y, t(0))]), (0, vec![]));
+        assert_eq!(m.lit(AT), Some(Button::Pause), "within the click's reach");
+        assert_eq!(pass(&mut m, false, false, 0, vec![drag(x - 100., y - 500., t(0))]), (0, vec![]));
+        assert!(m.carried() && m.lit(AT).is_none());
+        assert_eq!(pass(&mut m, false, false, 0, vec![release(t(0))]), (0, vec![Do::Place { corner: 1, size: 1, save: true }]));
+        // The pointer on a window with the keys: the button under it, none beside them; a key
+        // puts the pointer away and the keys' pick shows again.
+        let mut m = up();
+        m.focus(0);
+        let (x, y) = mid(at[2]);
+        assert_eq!(pass(&mut m, false, false, 0, vec![pointer(x, y - 100., t(0))]), (0, vec![]));
+        assert_eq!((m.lit(AT), m.pick), (None, Button::Pause));
+        assert_eq!(pass(&mut m, false, false, 0, vec![pointer(x, y, t(0))]), (0, vec![]));
+        assert_eq!((m.lit(AT), m.pick), (Some(Button::Close), Button::Close));
+        assert_eq!(pass(&mut m, false, false, 0, vec![k(80 | ARROW, 0, 1), k(80 | ARROW, 0, 0)]), (0, vec![]));
+        assert_eq!((m.lit(AT), m.hover), (Some(Button::Expand), false));
+        // Nobody using the window: nothing is lit.
+        assert!(!up().in_use() && up().lit(AT).is_none());
+    }
+
+    #[test]
+    fn the_buttons_show_only_while_the_window_is_in_use() {
+        let black = 300_000;
+        let mut m = up();
+        m.touched_ms = 1_000;
+        // The frame alone (back from another app, a media key): no buttons.
+        tick(&mut m, 1_016, 16, black, 16.);
+        assert_eq!((m.chrome, m.row), (1.0, 0.0));
+        // With the keys they are there at once, and stay while the keys do.
+        m.focus(2_000);
+        assert!(tick(&mut m, 2_016, 16, black, 16.));
+        assert_eq!(m.row, 1.0);
+        tick(&mut m, 7_000, 5_000, black, 16.);
+        assert_eq!(m.row, 1.0);
+        // The keys lapse: they fade, and are gone before the frame is.
+        assert!(tick(&mut m, 8_001, 6_001, black, 16.));
+        assert!(!m.focused && m.row > 0.0 && m.row < 1.0 && m.chrome == 1.0);
+        for i in 1..=20 {
+            tick(&mut m, 8_001 + i * 16, 6_001 + i * 16, black, 16.);
+        }
+        assert!(m.row == 0.0 && m.chrome > 0.0);
+        // Under the pointer, and with its button held.
+        m.hover = true;
+        tick(&mut m, 20_000, 0, black, 16.);
+        assert_eq!(m.row, 1.0);
+        m.hover = false;
+        for i in 1..=20 {
+            tick(&mut m, 20_000 + i * 16, i * 16, black, 16.);
+        }
+        assert_eq!(m.row, 0.0);
+        assert!(!tick(&mut m, 30_000, 10_000, black, 16.), "at rest nothing is due");
+        m.grab = Grab::press(3, 1, 1600., 900.);
+        m.touched_ms = 30_000;
+        tick(&mut m, 30_016, 0, black, 16.);
+        assert_eq!(m.row, 1.0);
     }
 
     #[test]

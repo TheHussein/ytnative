@@ -976,8 +976,7 @@ fn main() {
             // takes the keys (the way to it without a colour button). Not scrolling to a list's
             // end with the wheel or the pointer.
             if mini::arrow_focuses(&rig.mini, rig.store.settings.mini_corner, r.stopped_arrow, remote_key, !d.surfaces_up().is_empty()) {
-                rig.mini.focused = true;
-                rig.mini.touched_ms = now;
+                rig.mini.focus(now);
                 ui::animating();
             }
             // Video previews (Settings > Interface): after this pass's navigation, before the draw.
@@ -1144,8 +1143,8 @@ fn mini_input(inputs: &mut Vec<plx_machine::machine::InputEvent<u32>>, rig: &mut
 }
 
 /// The mini player over the drawn page: the page dimmed (`scrim`), the hole the video shows
-/// through, and the window's frame while it is in use. Rectangles only, and nothing at all
-/// over a window nobody is using (an OLED panel keeps what stays lit).
+/// through, and the window's frame and buttons while it is in use. Nothing at all over a window
+/// nobody is using (an OLED panel keeps what stays lit).
 fn mini_draw(rig: &AppRig) {
     use plx_ui::Rect;
     let m = &rig.mini;
@@ -1197,32 +1196,46 @@ fn mini_draw(rig: &AppRig) {
         ui::fill(p, Rect::new(bx, by, bw, 4.0), 0.0, [1.0, 1.0, 1.0, 0.3 * a]);
         ui::fill(p, Rect::new(bx, by, bw * share, 4.0), 0.0, accent);
     }
-    if st.phase == player::Phase::Paused {
+    // The buttons, while the window has the keys or the pointer (`row`; with the frame, never
+    // without it).
+    let row = a * m.row;
+    // Paused, and no button there to say so: two bars in the middle.
+    if st.phase == player::Phase::Paused && row < 1.0 {
+        let bars = [1.0, 1.0, 1.0, a - row];
         let (cx, cy, bh) = (x + w / 2.0, y + h / 2.0, (h * 0.22).max(8.0));
         let bw = bh * 0.3;
-        ui::fill(p, Rect::new(cx - bw * 1.6, cy - bh / 2.0, bw, bh), 0.0, white);
-        ui::fill(p, Rect::new(cx + bw * 0.6, cy - bh / 2.0, bw, bh), 0.0, white);
+        ui::fill(p, Rect::new(cx - bw * 1.6, cy - bh / 2.0, bw, bh), 0.0, bars);
+        ui::fill(p, Rect::new(cx + bw * 0.6, cy - bh / 2.0, bw, bh), 0.0, bars);
     }
-    // Under the pointer: the close button, a cross of small squares on a dark ground.
+    let corner = rig.store.settings.mini_corner.min(3);
+    if row > 0.0 {
+        use ui::icon::Kind;
+        // The picked one as the player's focused button is: white, its icon dark.
+        let lit = m.lit(mini::rect(corner, rig.store.settings.mini_size));
+        let play = matches!(st.phase, player::Phase::Paused | player::Phase::Ended);
+        for (b, [bx, by, side, _]) in mini::BUTTONS.into_iter().zip(mini::buttons(m.now)) {
+            let hot = lit == Some(b);
+            let (ground, ink) = if hot { ([1.0, 1.0, 1.0, 0.92 * row], [0.05, 0.05, 0.07, row]) } else { ([0.0, 0.0, 0.0, 0.62 * row], [1.0, 1.0, 1.0, row]) };
+            ui::fill(p, Rect::new(bx, by, side, side), side / 2.0, ground);
+            let (kind, filled) = match b {
+                mini::Button::Pause if play => (Kind::Play, true),
+                mini::Button::Pause => (Kind::Pause, true),
+                mini::Button::Expand => (Kind::Expand, false),
+                mini::Button::Close => (Kind::Close, false),
+            };
+            let sz = (side * 0.5).round();
+            ui::icon::draw(p, kind, Rect::new(bx + (side - sz) / 2.0, by + (side - sz) / 2.0, sz, sz), ink, filled);
+        }
+    }
+    // Under the pointer, where a drag resizes: an angle in the corner that faces the middle of
+    // the screen.
     if m.hover || m.grab.is_some() {
-        let [zx, zy, zw, zh] = mini::close_zone(m.now);
-        ui::fill(p, Rect::new(zx, zy, zw, zh), 0.0, [0.0, 0.0, 0.0, 0.7 * a]);
-        for i in 0..6 {
-            let t = 11.0 + i as f32 * 3.6;
-            ui::fill(p, Rect::new(zx + t, zy + t, 4.0, 4.0), 0.0, white);
-            ui::fill(p, Rect::new(zx + zw - t - 4.0, zy + t, 4.0, 4.0), 0.0, white);
-        }
-        // And where a drag resizes: an angle in the corner that faces the middle of the screen
-        // (not bottom left, where the close button is that corner).
-        let corner = rig.store.settings.mini_corner.min(3);
-        if corner != 2 {
-            const ARM: f32 = 28.0;
-            const THICK: f32 = 5.0;
-            let (gx, gy) = (if corner & 1 == 1 { x + RING } else { x + w - RING }, if corner & 2 == 2 { y + RING } else { y + h - RING });
-            let (sx, sy) = (if corner & 1 == 1 { 1.0 } else { -1.0 }, if corner & 2 == 2 { 1.0 } else { -1.0 });
-            ui::fill(p, Rect::new(gx.min(gx + sx * ARM), gy.min(gy + sy * THICK), ARM, THICK), 0.0, white);
-            ui::fill(p, Rect::new(gx.min(gx + sx * THICK), gy.min(gy + sy * ARM), THICK, ARM), 0.0, white);
-        }
+        const ARM: f32 = 28.0;
+        const THICK: f32 = 5.0;
+        let (gx, gy) = (if corner & 1 == 1 { x + RING } else { x + w - RING }, if corner & 2 == 2 { y + RING } else { y + h - RING });
+        let (sx, sy) = (if corner & 1 == 1 { 1.0 } else { -1.0 }, if corner & 2 == 2 { 1.0 } else { -1.0 });
+        ui::fill(p, Rect::new(gx.min(gx + sx * ARM), gy.min(gy + sy * THICK), ARM, THICK), 0.0, white);
+        ui::fill(p, Rect::new(gx.min(gx + sx * THICK), gy.min(gy + sy * ARM), THICK, ARM), 0.0, white);
     }
 }
 
@@ -1383,8 +1396,12 @@ fn color_key(act: &str, rig: &mut AppRig, d: &mut Dispatcher<YtHost>) {
         // panel, whose keys they are).
         "mini player" if rig.mini.on => {
             if d.surfaces_up().is_empty() {
-                rig.mini.focused = !rig.mini.focused;
-                rig.mini.touched_ms = rig.now_ms;
+                if rig.mini.focused {
+                    rig.mini.focused = false;
+                    rig.mini.touched_ms = rig.now_ms;
+                } else {
+                    rig.mini.focus(rig.now_ms);
+                }
             }
             ui::animating();
         }

@@ -1179,6 +1179,8 @@ pub mod icon {
     const MONITOR: &str = r##"<path d="M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M8 21h8"/><path d="M12 17v4"/>"##;
     const CAST: &str = r##"<path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><path d="M2 20h.01"/>"##;
     const CHEVRON: &str = r##"<path d="m9 18 6-6-6-6"/>"##;
+    const CLOSE: &str = r##"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"##;
+    const EXPAND: &str = r##"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"##;
 
     #[derive(Clone, Copy, PartialEq, Debug)]
     pub enum Kind {
@@ -1237,6 +1239,9 @@ pub mod icon {
         Cast,
         /// A row that opens a page.
         Chevron,
+        /// The mini player's buttons: close (a cross) and full screen (four corners).
+        Close,
+        Expand,
     }
 
     fn svg(k: Kind, filled: bool) -> &'static str {
@@ -1248,7 +1253,7 @@ pub mod icon {
                 THUMB_UP, THUMB_DOWN, CHAT, GEAR, PLAY, PAUSE, PREV, NEXT, LIST, HOME, FLAME, SUBS, USERS, HISTORY, LIBRARY, MUSIC, GAMEPAD,
                 NEWS, MIC, LIVE, FILM, TROPHY, TRENDING, SEARCH, USER, STAR, FOLDER, REPEAT, REPEAT1, AUTOPLAY, PAUSE_END, GAUGE,
                 LIST_PLUS, BELL, INFO, SHIELD, SCREEN_OFF, CLOCK, LIST_END, SHUFFLE, LIST_REVERSE, LEAVE, CIRCLE_PLAY, CAPTIONS, FILTER,
-                MONITOR, CAST, CHEVRON,
+                MONITOR, CAST, CHEVRON, CLOSE, EXPAND,
             ] {
                 v.push(format!("{HEAD}{body}</svg>"));
                 v.push(format!("{}{body}</svg>", HEAD.replace(r##"fill="none""##, r##"fill="#ffffff""##)));
@@ -1304,6 +1309,8 @@ pub mod icon {
             Kind::Monitor => 90,
             Kind::Cast => 92,
             Kind::Chevron => 94,
+            Kind::Close => 96,
+            Kind::Expand => 98,
         };
         &all[i + filled as usize]
     }

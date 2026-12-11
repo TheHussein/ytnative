@@ -2049,6 +2049,7 @@ impl AppRig {
         self.mini.touched_ms = self.now_ms;
         self.mini.scrim = 0.0;
         self.mini.chrome = 0.0;
+        self.mini.row = 0.0;
         self.set_mini(true);
         // No page is left to answer the queue's loads; they need no answer.
         self.queue_from = Some(MachineId::Nav);
@@ -2214,8 +2215,12 @@ impl AppRig {
             crate::ui::animating();
             return;
         }
+        // The play / pause button and the pause bars show what the player reports, which comes
+        // some frames after the key that asked for it.
+        let halted = matches!(self.player_view.phase, Phase::Paused | Phase::Ended);
+        let turned = std::mem::replace(&mut self.mini.halted, halted) != halted;
         // While the frame shows, its progress line moves with the video.
-        if moving || (self.mini.chrome > 0.0 && self.playing()) {
+        if moving || turned || (self.mini.chrome > 0.0 && self.playing()) {
             crate::ui::animating();
         }
     }

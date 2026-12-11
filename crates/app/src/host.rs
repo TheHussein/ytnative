@@ -2064,6 +2064,7 @@ impl AppRig {
         }
         self.mini.on = on;
         self.mini.focused = false;
+        self.mini.first = false;
         self.mini.hover = false;
         self.mini.expanding = None;
         self.mini.ended_handled = false;
@@ -2095,18 +2096,16 @@ impl AppRig {
         self.mini.scrim = 0.0;
         self.mini.chrome = 0.0;
         self.mini.row = 0.0;
+        self.mini.remind = 0.0;
         self.set_mini(true);
+        // The viewer's BACK brought it up (the player's page asks for it on no other leaving):
+        // the window has the keys for a few seconds, its buttons showing, and a second BACK
+        // closes it. (The first one's release and repeats are no press, and close nothing.)
+        if crate::mini::starts_focused(true) {
+            self.mini.focus_first(self.now_ms);
+        }
         // No page is left to answer the queue's loads; they need no answer.
         self.queue_from = Some(MachineId::Nav);
-        // Once per run: which button moves the keys to the window (the first colour button
-        // with no action or with this one); none set so, nothing is said.
-        if !std::mem::replace(&mut self.mini.hinted, true) {
-            const BUTTONS: [&str; 4] = ["Red button", "Green button", "Yellow button", "Blue button"];
-            if let Some(i) = self.store.settings.color_keys.iter().position(|k| k == "none" || k == "mini player") {
-                let msg = format!("{}: {}", crate::i18n::tr(BUTTONS[i]), crate::i18n::tr("Mini player"));
-                self.store.toast(msg, self.now_ms);
-            }
-        }
     }
 
     /// A screen asks for `video_id` while the mini player is up. Its own video, still playing:
@@ -2329,8 +2328,13 @@ impl AppRig {
         // some frames after the key that asked for it.
         let halted = matches!(self.player_view.phase, Phase::Paused | Phase::Ended);
         let turned = std::mem::replace(&mut self.mini.halted, halted) != halted;
-        // While the frame shows, its progress line moves with the video.
-        if moving || turned || (self.mini.chrome > 0.0 && self.playing()) {
+        if moving || turned {
+            crate::ui::animating();
+        }
+        // While the progress line shows it moves with the video: a frame a second for it.
+        let line = crate::mini::line_alpha(self.mini.remind, self.mini.chrome, self.mini.black());
+        if crate::mini::line_frame_due(line, self.playing(), now.wrapping_sub(self.mini.line_at)) {
+            self.mini.line_at = now;
             crate::ui::animating();
         }
     }

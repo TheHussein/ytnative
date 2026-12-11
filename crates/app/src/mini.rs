@@ -23,6 +23,20 @@ const CHROME_FADE_MS: u32 = 400;
 const ROW_FADE_MS: f32 = 200.;
 /// The window gives the keys back after this long without one.
 const FOCUS_MS: u32 = 6_000;
+/// A window that came up with the keys (BACK left the player) gives them back sooner, unless a
+/// key came meanwhile.
+const FIRST_FOCUS_MS: u32 = 5_000;
+/// The red dot and the progress line stay this long after the last key or pointer move, then
+/// fade out; they come in over `REMIND_IN_MS`.
+const REMIND_MS: u32 = 10_000;
+const REMIND_FADE_MS: u32 = 600;
+const REMIND_IN_MS: f32 = 200.;
+/// The red dot's diameter, for each of the window's sizes, and its distance from the window's
+/// top left corner.
+const DOT_SIDES: [f32; 3] = [12., 14., 16.];
+const DOT_INSET: f32 = 12.;
+/// The progress line of a playing video is drawn anew this often while it shows.
+const LINE_FRAME_MS: u32 = 1_000;
 /// The side of a button on the window, for each of its sizes: fixed, so that a window easing
 /// to another size does not draw its icons anew at every width on the way.
 const BUTTON_SIDES: [f32; 3] = [44., 52., 64.];
@@ -84,6 +98,63 @@ pub fn minimizes(setting: bool, available: bool, active: bool, watching: bool) -
 /// mini player; a mark that outlived a BACK that led nowhere stops it like any other leaving.
 pub fn leaves_minimized(back_at: Option<u32>, now: u32) -> bool {
     back_at.is_some_and(|t| now.wrapping_sub(t) < MINIMIZE_WITHIN_MS)
+}
+
+/// The window comes up with the keys (its buttons showing, BACK closing it) when the viewer's
+/// BACK shrank the video into it (`by_back`): BACK, BACK leaves the video. A window that came up
+/// any other way would take the keys from a viewer who did not ask for it.
+pub fn starts_focused(by_back: bool) -> bool {
+    by_back
+}
+
+/// How long the window keeps the keys without one: less for the focus it came up with
+/// (`first`: no key since) than for one asked for.
+pub fn focus_lapse(first: bool) -> u32 {
+    if first { FIRST_FOCUS_MS } else { FOCUS_MS }
+}
+
+/// What a colour button (`index`: 0 red, 1 green, 2 yellow, 3 blue) set to `mapped` does. While
+/// the window is up (`on`) red is the window's whatever it is set to: it moves the keys there
+/// and back, as the "mini player" action does. The others, and red without a window, do what
+/// they are set to.
+pub fn colour_action(on: bool, index: usize, mapped: &str) -> &str {
+    if on && index == 0 { "mini player" } else { mapped }
+}
+
+/// How much the remote is in use, `idle_ms` after the last key or pointer move (1 in use, 0
+/// not): the red dot and the progress line show by it, and fade ten seconds after the last one
+/// (nothing stays lit over a window nobody is using).
+pub fn remote_alpha(idle_ms: u32) -> f32 {
+    if idle_ms <= REMIND_MS {
+        1.0
+    } else {
+        1.0 - ((idle_ms - REMIND_MS) as f32 / REMIND_FADE_MS as f32).min(1.0)
+    }
+}
+
+/// The red dot's opacity ("the red button is this window's"): with the remote in use
+/// (`remind`, eased toward [`remote_alpha`]), not while the buttons show (`row`: they stand for
+/// it) and not over a page dimmed to black.
+pub fn dot_alpha(remind: f32, row: f32, black: bool) -> f32 {
+    if black { 0.0 } else { (remind * (1.0 - row)).clamp(0.0, 1.0) }
+}
+
+/// The progress line's opacity: with the frame (`chrome`) or with the remote in use
+/// (`remind`), whichever shows more; over a page dimmed to black only with the frame.
+pub fn line_alpha(remind: f32, chrome: f32, black: bool) -> f32 {
+    chrome.max(if black { 0.0 } else { remind }).clamp(0.0, 1.0)
+}
+
+/// The progress line (drawn at `alpha`) is due a frame: it shows, the video moves (`playing`)
+/// and the last frame asked for it is `since_ms` old. Once a second, not at every pass.
+pub fn line_frame_due(alpha: f32, playing: bool, since_ms: u32) -> bool {
+    alpha > 0.0 && playing && since_ms >= LINE_FRAME_MS
+}
+
+/// The red dot in the window `r`: `[x, y, diameter]`, near the top left corner. Its size goes
+/// by the window's size (not by its width, which eases from the full screen).
+pub fn dot(r: [f32; 4]) -> [f32; 3] {
+    [r[0] + DOT_INSET, r[1] + DOT_INSET, DOT_SIDES[size_for(r[2]) as usize]]
 }
 
 /// What a screen's request to play a video means while a mini player may be up.
@@ -632,6 +703,9 @@ pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool,
                     let_go(m, &mut corner, &mut size, &mut out);
                 }
                 m.hover = false; // a key puts the pointer away
+                if down {
+                    m.first = false; // the keys are in use: the usual lapse from here
+                }
                 let held = m.expanding.is_some_and(|t| now.wrapping_sub(t) < EXPAND_HOLD_MS);
                 let act = if down && (black || held) { KeyAct::Swallow } else { key(true, m.focused, surface_up, k, wcode, down) };
                 match act {
@@ -724,12 +798,15 @@ pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool,
 
 /// The mini player's clocks, once per pass of the main loop (not per drawn frame: an idle page
 /// draws nothing, and the dimming must still begin). The window gives the keys back after a
-/// while without one, the page's dimming eases toward [`scrim`] over `dt_ms`, and the frame's
-/// opacity follows [`chrome_alpha`]; the buttons come at once and fade when the window is let
-/// alone ([`Mini::in_use`]). True while something is still changing (a frame is due).
+/// while without one ([`focus_lapse`]), the page's dimming eases toward [`scrim`] over `dt_ms`,
+/// and the frame's opacity follows [`chrome_alpha`]; the buttons come at once and fade when the
+/// window is let alone ([`Mini::in_use`]); the red dot and the progress line follow the remote's
+/// use ([`remote_alpha`]). True while something is still changing (a frame is due), the pass
+/// that takes the last of it away included.
 pub fn tick(m: &mut Mini, now: u32, idle_ms: u32, black_after_ms: u32, dt_ms: f32) -> bool {
-    if m.focused && now.wrapping_sub(m.touched_ms) > FOCUS_MS {
+    if m.focused && now.wrapping_sub(m.touched_ms) > focus_lapse(m.first) {
         m.focused = false;
+        m.first = false;
         m.touched_ms = now.wrapping_sub(CHROME_MS); // the frame fades from here
     }
     // The button held on the window without a move, and no pointer event since: its release
@@ -759,6 +836,12 @@ pub fn tick(m: &mut Mini, now: u32, idle_ms: u32, black_after_ms: u32, dt_ms: f3
         m.row = if row > m.row { row } else { m.row - (dt_ms / ROW_FADE_MS).min(m.row) };
         moving = true;
     }
+    // In over a few frames; out by the clock's own ramp.
+    let remind = remote_alpha(idle_ms);
+    if m.remind != remind {
+        m.remind = if remind > m.remind { (m.remind + dt_ms / REMIND_IN_MS).min(remind) } else { remind };
+        moving = true;
+    }
     moving
 }
 
@@ -779,8 +862,14 @@ pub struct Mini {
     pub ended_handled: bool,
     /// How dark the page is drawn now (eased toward [`scrim`]).
     pub scrim: f32,
-    /// The button that moves the keys to the window was named once in this run.
-    pub hinted: bool,
+    /// The window has the keys because it came up with them ([`starts_focused`]) and no key
+    /// came since: it gives them back sooner ([`focus_lapse`]).
+    pub first: bool,
+    /// How much the remote is in use (eased toward [`remote_alpha`] by [`tick`]): the red dot
+    /// and the progress line are drawn by it ([`dot_alpha`], [`line_alpha`]).
+    pub remind: f32,
+    /// When a frame was last asked for the progress line ([`line_frame_due`]).
+    pub line_at: u32,
     /// A press the mini player took (key, sym, code): its repeats and release go with it, also
     /// after the window has gone.
     pub swallow_up: Option<(Key, u32, u32)>,
@@ -811,8 +900,16 @@ impl Mini {
     /// The window takes the keys; OK is on play / pause first.
     pub fn focus(&mut self, now: u32) {
         self.focused = true;
+        self.first = false;
         self.pick = Button::Pause;
         self.touched_ms = now;
+    }
+
+    /// The window comes up with the keys ([`starts_focused`]): as [`Mini::focus`], given back
+    /// sooner while no key comes.
+    pub fn focus_first(&mut self, now: u32) {
+        self.focus(now);
+        self.first = true;
     }
 
     /// The window has the keys or the pointer: its buttons show. Never otherwise (nothing
@@ -850,7 +947,9 @@ impl Default for Mini {
             touched_ms: 0,
             ended_handled: false,
             scrim: 0.0,
-            hinted: false,
+            first: false,
+            remind: 0.0,
+            line_at: 0,
             swallow_up: None,
             grab: None,
             pointer: (0., 0.),
@@ -1389,7 +1488,9 @@ mod tests {
             tick(&mut m, 7_017 + i * 16, 6_017 + i * 16, black, 16.);
         }
         assert_eq!((m.scrim, m.chrome), (0.0, 0.0));
-        assert!(!tick(&mut m, 20_000, 19_000, black, 16.));
+        // The red dot and the line go ten seconds after the last key; then nothing is due.
+        assert!(tick(&mut m, 20_000, 19_000, black, 16.));
+        assert!(!tick(&mut m, 20_016, 19_016, black, 16.));
         // Half a minute idle dims, the blank time is black, exactly.
         assert!(tick(&mut m, 31_000, 30_000, black, 16.));
         for i in 0..400 {
@@ -1754,7 +1855,179 @@ mod tests {
     #[test]
     fn a_new_state_is_off_and_full_screen() {
         let m = Mini::default();
-        assert!(!m.on && !m.focused && !m.hover && !m.ended_handled && !m.hinted);
+        assert!(!m.on && !m.focused && !m.hover && !m.ended_handled && !m.first);
         assert_eq!((m.now, m.scrim, m.swallow_up, m.touched_ms), (FULL, 0.0, None, 0));
+        assert_eq!((m.remind, m.line_at), (0.0, 0));
+    }
+
+    #[test]
+    fn only_the_viewers_back_brings_the_window_up_with_the_keys() {
+        assert!(starts_focused(true));
+        assert!(!starts_focused(false));
+        assert_eq!((focus_lapse(true), focus_lapse(false)), (5_000, 6_000));
+    }
+
+    #[test]
+    fn the_first_focus_lapses_after_five_seconds_and_a_key_makes_it_the_usual_one() {
+        let black = 300_000;
+        let mut m = up();
+        m.focus_first(1_000);
+        assert!(m.focused && m.first && m.pick == Button::Pause);
+        tick(&mut m, 1_016, 16, black, 16.);
+        assert_eq!((m.chrome, m.row), (1.0, 1.0), "its buttons show");
+        tick(&mut m, 6_000, 5_000, black, 16.);
+        assert!(m.focused, "five seconds, to the millisecond");
+        assert!(tick(&mut m, 6_001, 5_001, black, 16.));
+        assert!(!m.focused && !m.first);
+        // The keys are the page's again.
+        assert_eq!(pass(&mut m, false, false, 6_100, vec![k(13, 0, 1), k(13, 0, 0), k(0, 482, 1), k(0, 482, 0)]), (4, vec![]));
+        // A key on the window meanwhile: six seconds from that key.
+        let mut m = up();
+        m.focus_first(1_000);
+        assert_eq!(pass(&mut m, false, false, 3_000, vec![k(79 | ARROW, 0, 1), k(79 | ARROW, 0, 0)]), (0, vec![]));
+        assert!(m.focused && !m.first && m.pick == Button::Expand);
+        tick(&mut m, 8_500, 5_500, black, 16.);
+        assert!(m.focused);
+        tick(&mut m, 9_001, 6_001, black, 16.);
+        assert!(!m.focused);
+        // A focus asked for (a colour button, an arrow run off the page) is never the short one.
+        let mut m = up();
+        m.focus_first(1_000);
+        m.focus(1_500);
+        assert!(!m.first);
+    }
+
+    #[test]
+    fn the_back_that_minimised_does_not_close_the_window_and_the_next_one_does() {
+        // The window came up with the keys while the BACK that shrank the video is still held.
+        let mut m = up();
+        m.focus_first(1_000);
+        // Its repeats and its release are no press: nothing closes (they pass, as ever).
+        assert_eq!(pass(&mut m, false, false, 1_050, vec![k(0, 482, 0x101), k(0, 482, 0x101)]), (2, vec![]));
+        assert_eq!(pass(&mut m, false, false, 1_300, vec![k(0, 482, 0)]), (1, vec![]));
+        assert!(m.on && m.focused && m.first && m.swallow_up.is_none());
+        // A BACK pressed anew closes it, and takes its own release along.
+        assert_eq!(pass(&mut m, false, false, 2_000, vec![k(0, 482, 1)]), (0, vec![Do::Close]));
+        m.on = false;
+        assert_eq!(pass(&mut m, false, false, 2_100, vec![k(0, 482, 0)]), (0, vec![]));
+        // OK presses the picked button (play / pause first); an arrow away from the corner
+        // gives the keys back without moving the page.
+        let mut m = up();
+        m.focus_first(1_000);
+        assert_eq!(pass(&mut m, false, false, 1_500, vec![k(13, 0, 1), k(13, 0, 0)]), (0, vec![Do::Pause(261)]));
+        assert!(m.focused && !m.first);
+        let mut m = up();
+        m.focus_first(1_000);
+        assert_eq!(pass(&mut m, false, false, 1_500, vec![k(82 | ARROW, 0, 1), k(82 | ARROW, 0, 0)]), (0, vec![]));
+        assert!(!m.focused);
+        // After the lapse BACK is the page's.
+        let mut m = up();
+        m.focus_first(1_000);
+        tick(&mut m, 6_001, 5_001, 300_000, 16.);
+        assert_eq!(pass(&mut m, false, false, 6_100, vec![k(0, 482, 1), k(0, 482, 0)]), (2, vec![]));
+        assert!(m.on);
+    }
+
+    #[test]
+    fn red_is_the_windows_while_it_is_up_whatever_it_is_set_to() {
+        for mapped in ["none", "chapters", "video info", "subtitles", "comments", "screen off", "mini player"] {
+            // Up: red moves the keys; the other three do what they are set to.
+            assert_eq!(colour_action(true, 0, mapped), "mini player", "{mapped}");
+            for i in 1..4 {
+                assert_eq!(colour_action(true, i, mapped), mapped, "{i} {mapped}");
+            }
+            // No window: every button does what it is set to.
+            for i in 0..4 {
+                assert_eq!(colour_action(false, i, mapped), mapped, "{i} {mapped}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_red_dot_and_the_line_show_while_the_remote_is_in_use() {
+        assert_eq!(remote_alpha(0), 1.0);
+        assert_eq!(remote_alpha(10_000), 1.0);
+        assert!((remote_alpha(10_300) - 0.5).abs() < 1e-6);
+        assert_eq!(remote_alpha(10_600), 0.0);
+        assert_eq!(remote_alpha(u32::MAX), 0.0);
+        // The dot: hidden with the buttons, and over a black page.
+        assert_eq!(dot_alpha(1.0, 0.0, false), 1.0);
+        assert_eq!(dot_alpha(1.0, 1.0, false), 0.0);
+        assert!((dot_alpha(1.0, 0.25, false) - 0.75).abs() < 1e-6);
+        assert_eq!(dot_alpha(0.0, 0.0, false), 0.0);
+        assert_eq!(dot_alpha(1.0, 0.0, true), 0.0);
+        // The line: the larger of the two; a black page leaves it to the frame.
+        assert_eq!(line_alpha(1.0, 0.0, false), 1.0);
+        assert_eq!(line_alpha(0.0, 1.0, false), 1.0);
+        assert_eq!(line_alpha(0.3, 0.6, false), 0.6);
+        assert_eq!(line_alpha(0.0, 0.0, false), 0.0);
+        assert_eq!(line_alpha(1.0, 0.0, true), 0.0);
+        assert_eq!(line_alpha(1.0, 0.4, true), 0.4);
+    }
+
+    #[test]
+    fn the_reminder_comes_with_a_key_and_goes_ten_seconds_after_the_last() {
+        let black = 300_000;
+        let mut m = up();
+        m.touched_ms = 0;
+        // A key: in over a few frames, each of them due.
+        assert!(tick(&mut m, 50_000, 0, black, 16.));
+        assert!(m.remind > 0.0 && m.remind < 1.0);
+        for i in 1..=20 {
+            tick(&mut m, 50_000 + i * 16, i * 16, black, 16.);
+        }
+        assert_eq!(m.remind, 1.0);
+        assert_eq!((m.chrome, m.row), (0.0, 0.0), "the frame and the buttons are not asked for");
+        assert_eq!((dot_alpha(m.remind, m.row, m.black()), line_alpha(m.remind, m.chrome, m.black())), (1.0, 1.0));
+        // At rest for ten seconds: nothing is due.
+        assert!(!tick(&mut m, 59_000, 9_000, black, 16.));
+        assert!(!tick(&mut m, 60_000, 10_000, black, 16.));
+        // Then out, a frame due at each step and at the one that takes the last of it away.
+        assert!(tick(&mut m, 60_300, 10_300, black, 16.));
+        assert!((m.remind - 0.5).abs() < 1e-6);
+        assert!(tick(&mut m, 60_700, 10_700, black, 16.));
+        assert_eq!(m.remind, 0.0);
+        assert!(!tick(&mut m, 60_716, 10_716, black, 16.), "gone: nothing stays lit, nothing is due");
+        // With the keys on the window its buttons stand for the dot; the line stays.
+        m.focus(70_000);
+        for i in 0..=20 {
+            tick(&mut m, 70_000 + i * 16, i * 16, black, 16.);
+        }
+        assert_eq!((m.remind, m.row), (1.0, 1.0));
+        assert_eq!((dot_alpha(m.remind, m.row, m.black()), line_alpha(m.remind, m.chrome, m.black())), (0.0, 1.0));
+        // An idle blank sooner than ten seconds: black hides both.
+        let mut m = up();
+        for i in 0..=200 {
+            tick(&mut m, 5_000 + i * 16, 5_000 + i * 16, 5_000, 16.);
+        }
+        assert!(m.black() && m.remind > 0.0);
+        assert_eq!((dot_alpha(m.remind, m.row, m.black()), line_alpha(m.remind, m.chrome, m.black())), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_line_asks_for_a_frame_once_a_second_while_it_shows_and_the_video_plays() {
+        assert!(line_frame_due(1.0, true, 1_000));
+        assert!(line_frame_due(0.2, true, 5_000));
+        assert!(!line_frame_due(1.0, true, 999), "not at every pass");
+        assert!(!line_frame_due(1.0, false, 5_000), "a paused video's line stands");
+        assert!(!line_frame_due(0.0, true, 5_000), "nothing shows");
+    }
+
+    #[test]
+    fn the_red_dot_sits_inside_the_top_left_corner_clear_of_the_buttons() {
+        for corner in 0..4u8 {
+            for size in 0..3u8 {
+                let r = rect(corner, size);
+                let [x, y, d] = dot(r);
+                assert_eq!((x, y), (r[0] + 12., r[1] + 12.));
+                assert_eq!(d, [12., 14., 16.][size as usize]);
+                assert!(x + d < r[0] + r[2] && y + d < r[1] + r[3]);
+                for b in buttons(r) {
+                    assert!(y + d < b[1], "above the row: {corner} {size}");
+                }
+            }
+        }
+        // A window still shrinking from the full screen: the largest dot, in its corner.
+        assert_eq!(dot(FULL), [12., 12., 16.]);
     }
 }

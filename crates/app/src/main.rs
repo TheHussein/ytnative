@@ -532,7 +532,8 @@ fn main() {
                             running = false; // EXIT key
                         }
                         if let Some(i) = color_index(wcode) {
-                            let act = rig.store.settings.color_keys[i].clone();
+                            // (Red is the mini player's while its window is up.)
+                            let act = mini::colour_action(rig.mini.on, i, &rig.store.settings.color_keys[i]).to_string();
                             if act != "none" {
                                 if state & 0xff != 0 && state & 0x100 == 0 {
                                     if blanked {
@@ -591,7 +592,8 @@ fn main() {
                     // Colour buttons from the dev remote take the same remapping as the real ones.
                     if let plx_machine::machine::InputKind::Key { wcode, edge, .. } = ev.kind {
                         if let Some(i) = color_index(wcode) {
-                            let act = rig.store.settings.color_keys[i].clone();
+                            // (Red is the mini player's while its window is up.)
+                            let act = mini::colour_action(rig.mini.on, i, &rig.store.settings.color_keys[i]).to_string();
                             if act != "none" {
                                 if edge == plx_machine::machine::Edge::Down {
                                     if blanked {
@@ -1136,8 +1138,9 @@ fn mini_input(inputs: &mut Vec<plx_machine::machine::InputEvent<u32>>, rig: &mut
 }
 
 /// The mini player over the drawn page: the page dimmed (`scrim`), the hole the video shows
-/// through, and the window's frame and buttons while it is in use. Nothing at all over a window
-/// nobody is using (an OLED panel keeps what stays lit).
+/// through, the red dot and the progress line while the remote is in use, and the window's
+/// frame and buttons while the window is. Nothing at all over a window nobody is using (an
+/// OLED panel keeps what stays lit).
 fn mini_draw(rig: &AppRig) {
     use plx_ui::Rect;
     let m = &rig.mini;
@@ -1168,7 +1171,27 @@ fn mini_draw(rig: &AppRig) {
             _ => "loading",
         };
         ui::fill(p, Rect::new(x, y, w, h), 0.0, [0.10, 0.14, 0.22, 1.0]);
-        ui::text_raw(p, &format!("mini {corner} {size} {} {phase}", ui::fmt_time(st.position_ms)), x + 16.0, y + 14.0, 22, ui::DIM, ui::ALIGN_LEFT, false);
+        // (Beside the red dot.)
+        ui::text_raw(p, &format!("mini {corner} {size} {} {phase}", ui::fmt_time(st.position_ms)), x + 40.0, y + 14.0, 22, ui::DIM, ui::ALIGN_LEFT, false);
+    }
+    const RING: f32 = 3.0;
+    let black = m.black();
+    // The red button is this window's: a dot of its colour while the remote is in use, until
+    // the buttons stand there for it.
+    let dot = mini::dot_alpha(m.remind, m.row, black);
+    if dot > 0.0 {
+        let [dx, dy, side] = mini::dot(m.now);
+        ui::fill(p, Rect::new(dx, dy, side, side), side / 2.0, [0.90, 0.11, 0.14, dot]);
+    }
+    // How far the video is, along the bottom: with the remote in use, or with the frame.
+    let line = mini::line_alpha(m.remind, m.chrome, black);
+    if line > 0.0 && st.duration_ms > 0 {
+        let (bx, by, bw) = (x + RING, y + h - RING - 4.0, w - 2.0 * RING);
+        let share = (st.position_ms as f32 / st.duration_ms as f32).clamp(0.0, 1.0);
+        let mut done = ui::accent();
+        done[3] *= line;
+        ui::fill(p, Rect::new(bx, by, bw, 4.0), 0.0, [1.0, 1.0, 1.0, 0.3 * line]);
+        ui::fill(p, Rect::new(bx, by, bw * share, 4.0), 0.0, done);
     }
     let a = m.chrome;
     if a <= 0.0 {
@@ -1178,16 +1201,8 @@ fn mini_draw(rig: &AppRig) {
     let mut accent = ui::accent();
     accent[3] *= a;
     // The frame: four strips along the window's edges.
-    const RING: f32 = 3.0;
     for r in [Rect::new(x, y, w, RING), Rect::new(x, y + h - RING, w, RING), Rect::new(x, y + RING, RING, h - 2.0 * RING), Rect::new(x + w - RING, y + RING, RING, h - 2.0 * RING)] {
         ui::fill(p, r, 0.0, accent);
-    }
-    // How far the video is, along the bottom.
-    if st.duration_ms > 0 {
-        let (bx, by, bw) = (x + RING, y + h - RING - 4.0, w - 2.0 * RING);
-        let share = (st.position_ms as f32 / st.duration_ms as f32).clamp(0.0, 1.0);
-        ui::fill(p, Rect::new(bx, by, bw, 4.0), 0.0, [1.0, 1.0, 1.0, 0.3 * a]);
-        ui::fill(p, Rect::new(bx, by, bw * share, 4.0), 0.0, accent);
     }
     // The buttons, while the window has the keys or the pointer (`row`; with the frame, never
     // without it).

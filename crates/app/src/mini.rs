@@ -297,6 +297,13 @@ pub fn background_pause_is_own(viewer_pause_ago: Option<u32>, restart_paused: bo
     !restart_paused && viewer_pause_ago.is_none_or(|ms| ms >= PAUSE_LANDS_MS)
 }
 
+/// A phone's Pause or Play is for the restart, not for a pipeline, only while the video whose
+/// decoder was taken back (`pending`) is still the one the player holds (`same_video`) and
+/// that playback is over (`failed`). Another video started meanwhile takes them as ever.
+pub fn phone_tells_restart(pending: bool, same_video: bool, failed: bool) -> bool {
+    pending && same_video && failed
+}
+
 /// A phone's Pause or Play while the video waits to start again (its decoder was taken back,
 /// no pipeline is there to pause): whether the restart comes back paused. A Pause: paused. A
 /// Play: under the mini player it plays; the player's page keeps the video paused as it was
@@ -1488,6 +1495,11 @@ mod tests {
         assert!(!background_pause_is_own(None, true));
         assert!(!background_pause_is_own(Some(PAUSE_LANDS_MS), true));
         // A phone's Pause and Play on a video waiting to start again.
+        assert!(phone_tells_restart(true, true, true));
+        assert!(!phone_tells_restart(true, false, false), "another video is playing: the phone's pause reaches it");
+        assert!(!phone_tells_restart(true, false, true));
+        assert!(!phone_tells_restart(true, true, false), "started again already: it has a pipeline");
+        assert!(!phone_tells_restart(false, true, true), "a plain error: nothing waits");
         for on in [false, true] {
             for was in [false, true] {
                 assert!(restart_paused_after(false, on, was), "Pause: it comes back paused");

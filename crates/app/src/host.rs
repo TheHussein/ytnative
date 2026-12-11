@@ -2205,9 +2205,11 @@ impl AppRig {
     /// A phone's Pause or Play (`want_play`). A video waiting to start again after its decoder
     /// was taken back has no pipeline to tell: the restart is told how to come back.
     pub fn phone_pause(&mut self, want_play: bool) {
-        if let Some((v, _)) = &self.decoder_restart {
+        let view = &self.player_view;
+        let waiting = self.decoder_restart.as_ref().map(|(v, _)| v.clone()).filter(|v| crate::mini::phone_tells_restart(true, *v == view.video_id, matches!(view.phase, Phase::Failed(_))));
+        if let Some(v) = waiting {
             let paused = crate::mini::restart_paused_after(want_play, self.mini.on, self.restart_paused.is_some());
-            self.restart_paused = paused.then(|| v.clone());
+            self.restart_paused = paused.then_some(v);
             self.viewer_asked(!want_play);
             self.viewer_pause_ms = None; // nothing plays that a pause could be on its way to
             return;

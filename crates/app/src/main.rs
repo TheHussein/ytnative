@@ -822,6 +822,21 @@ fn main() {
             images::THUMBS.deliver();
             rig.screen_shown = foreground && !blanked;
             let results = rig.drain(now);
+            // Before the mini player takes its share, so that what the pointer sent over its
+            // window is seen too (whether the remote reports motion with OK held).
+            if std::env::var_os("YTNATIVE_PTR_DEBUG").is_some() {
+                use plx_machine::machine::InputKind as K;
+                for e in &inputs {
+                    match e.kind {
+                        K::Pointer { x, y, .. } | K::Click { x, y, .. } => {
+                            log(&format!("ptrdbg ({x},{y}) stops={} top={:?}", d.input.hit.front().len(), d.input.hit.top_at(x, y).map(|s| s.key.elem)));
+                        }
+                        K::Drag { x, y, .. } => log(&format!("ptrdbg drag ({x},{y})")),
+                        K::Key { key: plx_machine::machine::Key::Ok, sym: 0, wcode: 0, .. } => log("ptrdbg release"),
+                        _ => {}
+                    }
+                }
+            }
             // The mini player's keys and pointer, whatever sent them (the remote, a phone, the
             // dev remote), before the page sees them; then its clocks.
             mini_input(&mut inputs, &mut rig, &mut d, now);
@@ -830,13 +845,6 @@ fn main() {
             // taken back meanwhile would have nothing to restart).
             if foreground {
                 rig.mini_tick(now, dt * 1000.0);
-            }
-            if std::env::var_os("YTNATIVE_PTR_DEBUG").is_some() {
-                for e in &inputs {
-                    if let plx_machine::machine::InputKind::Pointer { x, y, .. } | plx_machine::machine::InputKind::Click { x, y, .. } = e.kind {
-                        log(&format!("ptrdbg ({x},{y}) stops={} top={:?}", d.input.hit.front().len(), d.input.hit.top_at(x, y).map(|s| s.key.elem)));
-                    }
-                }
             }
             // Any input may have moved focus; list screens (settings, menus) don't animate, so
             // nothing else would ask for a present until the next unrelated wake.
@@ -861,7 +869,7 @@ fn main() {
                 let top = d.top_screen().map(|s| s.name());
                 // Over the mini player's window (it sits in the bands) the pointer rests on the
                 // window, not at the edge; its moves there do not reach `pointer_at` either.
-                let on_mini = rig.mini.hover || rig.mini.press.is_some();
+                let on_mini = rig.mini.hover || rig.mini.grab.is_some();
                 let v_side = pointer_at.filter(|_| !mouse_down && !on_mini && (top != Some("player") || ui::comments_open() || ui::menu_open())).and_then(|(_, y)| {
                     if y < V_BAND {
                         Some((1i8, y, V_BAND))
@@ -1047,11 +1055,20 @@ fn main() {
 /// `inputs` ([`mini::filter`]) and what they ask for is done.
 fn mini_input(inputs: &mut Vec<plx_machine::machine::InputEvent<u32>>, rig: &mut AppRig, d: &mut Dispatcher<YtHost>, now: u32) {
     let before = inputs.len();
-    let at = mini::rect(rig.store.settings.mini_corner, rig.store.settings.mini_size);
+    let (corner, size) = (rig.store.settings.mini_corner, rig.store.settings.mini_size);
     let surface_up = !d.surfaces_up().is_empty();
     let black = rig.mini.on && rig.mini.scrim >= 1.0;
-    for act in mini::filter(&mut rig.mini, at, surface_up, black, now, inputs) {
+    for act in mini::filter(&mut rig.mini, corner, size, surface_up, black, now, inputs) {
         match act {
+            // Dragged to another corner or size; remembered once the drag is over.
+            mini::Do::Place { corner, size, save } => {
+                rig.store.settings.mini_corner = corner;
+                rig.store.settings.mini_size = size;
+                if save {
+                    log(&format!("mini: corner {corner} size {size}"));
+                    rig.save_settings();
+                }
+            }
             mini::Do::Pause(wcode) => {
                 let playing = rig.player_view.phase == player::Phase::Playing;
                 let toggle = match wcode {
@@ -1070,6 +1087,11 @@ fn mini_input(inputs: &mut Vec<plx_machine::machine::InputEvent<u32>>, rig: &mut
                 None => rig.mini.expanding = None, // nothing opens: no key is held back for it
             },
         }
+    }
+    // The picture goes with a window the pointer is carrying in this same frame (the hole is
+    // drawn where the window is now).
+    if rig.mini.carried() {
+        rig.mini_place();
     }
     // What was taken changed the window, not the page: a frame is due all the same.
     if inputs.len() != before {
@@ -1138,13 +1160,24 @@ fn mini_draw(rig: &AppRig) {
         ui::fill(p, Rect::new(cx + bw * 0.6, cy - bh / 2.0, bw, bh), 0.0, white);
     }
     // Under the pointer: the close button, a cross of small squares on a dark ground.
-    if m.hover || m.press.is_some() {
+    if m.hover || m.grab.is_some() {
         let [zx, zy, zw, zh] = mini::close_zone(m.now);
         ui::fill(p, Rect::new(zx, zy, zw, zh), 0.0, [0.0, 0.0, 0.0, 0.7 * a]);
         for i in 0..6 {
             let t = 11.0 + i as f32 * 3.6;
             ui::fill(p, Rect::new(zx + t, zy + t, 4.0, 4.0), 0.0, white);
             ui::fill(p, Rect::new(zx + zw - t - 4.0, zy + t, 4.0, 4.0), 0.0, white);
+        }
+        // And where a drag resizes: an angle in the corner that faces the middle of the screen
+        // (not bottom left, where the close button is that corner).
+        let corner = rig.store.settings.mini_corner.min(3);
+        if corner != 2 {
+            const ARM: f32 = 28.0;
+            const THICK: f32 = 5.0;
+            let (gx, gy) = (if corner & 1 == 1 { x + RING } else { x + w - RING }, if corner & 2 == 2 { y + RING } else { y + h - RING });
+            let (sx, sy) = (if corner & 1 == 1 { 1.0 } else { -1.0 }, if corner & 2 == 2 { 1.0 } else { -1.0 });
+            ui::fill(p, Rect::new(gx.min(gx + sx * ARM), gy.min(gy + sy * THICK), ARM, THICK), 0.0, white);
+            ui::fill(p, Rect::new(gx.min(gx + sx * THICK), gy.min(gy + sy * ARM), THICK, ARM), 0.0, white);
         }
     }
 }

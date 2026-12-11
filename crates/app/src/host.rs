@@ -1330,7 +1330,8 @@ impl AppRig {
         // placed where it is: through the "Screen size" viewport, as the hole drawn for it is.
         if self.mini.on {
             let to = crate::mini::rect(self.store.settings.mini_corner, self.store.settings.mini_size);
-            if self.mini.now != to {
+            // Not while the pointer carries the window: it is where the pointer has it.
+            if self.mini.now != to && !self.mini.carried() {
                 let a = 1.0 - (-dt / 45.0).exp();
                 for i in 0..4 {
                     self.mini.now[i] += (to[i] - self.mini.now[i]) * a;
@@ -1353,11 +1354,7 @@ impl AppRig {
             }
             crate::ui::animating();
         }
-        let r = self.video_now.map(|v| v.round() as i32);
-        if r != self.video_applied {
-            self.video_applied = r;
-            self.player.set_video_rect(if r == [0, 0, 1920, 1080] { None } else { Some(r) });
-        }
+        self.place_video();
         self.player_view = self.player.status.lock().unwrap().clone();
         self.player_view.quality_pick = self.quality_pick.as_ref().filter(|(v, _)| *v == self.player_view.video_id).map_or(0, |(_, h)| *h);
         self.player_view.audio_only = self.audio_only_video.as_deref().is_some_and(|v| v == self.player_view.video_id);
@@ -2008,6 +2005,7 @@ impl AppRig {
         }
         crate::log("mini: on");
         self.mini.now = crate::mini::FULL;
+        self.mini.grab = None;
         self.mini.touched_ms = self.now_ms;
         self.mini.scrim = 0.0;
         self.mini.chrome = 0.0;
@@ -2052,6 +2050,27 @@ impl AppRig {
                 false
             }
         }
+    }
+
+    /// The picture is put where `video_now` says, if it is not there yet.
+    fn place_video(&mut self) {
+        let r = self.video_now.map(|v| v.round() as i32);
+        if r != self.video_applied {
+            self.video_applied = r;
+            self.player.set_video_rect(if r == [0, 0, 1920, 1080] { None } else { Some(r) });
+        }
+    }
+
+    /// The mini player's window was moved after this frame's `drain` (the pointer carries it):
+    /// the picture and the view the screens read follow it now, not a frame behind the hole.
+    pub fn mini_place(&mut self) {
+        if !self.mini.on {
+            return;
+        }
+        self.video_now = crate::preview::plane_rect(self.mini.now, plx_base::surface::viewport()).map(|v| v as f32);
+        self.video_target = self.video_now;
+        self.place_video();
+        self.player_view.mini = Some(self.mini.now);
     }
 
     /// The mini player closes: its video stops, its position saved.

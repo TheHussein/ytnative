@@ -23,8 +23,11 @@ const CHROME_FADE_MS: u32 = 400;
 const FOCUS_MS: u32 = 6_000;
 /// The side of the close button in the window's top right corner (pointer only).
 pub const CLOSE_ZONE: f32 = 44.;
-/// A button release this near its press is a click (farther is a drag).
+/// The pointer's button held and moved no farther than this is a click; past it, a drag.
 const CLICK_SLOP: f32 = 24.;
+/// The width of the strips along the window's two inner edges (those facing the middle of the
+/// screen) that a drag resizes it by.
+pub const RESIZE_BAND: f32 = 28.;
 /// After the window was asked to open the player, keys are held back this long at most: the
 /// player's page takes a few frames to come, and a second OK must not reach the page under it.
 const EXPAND_HOLD_MS: u32 = 800;
@@ -54,7 +57,6 @@ pub fn rect(corner: u8, size: u8) -> [f32; 4] {
 }
 
 /// The corner whose quarter of the screen holds the point (the window's centre after a drag).
-#[allow(dead_code)] // the window cannot be dragged yet
 pub fn nearest_corner(cx: f32, cy: f32) -> u8 {
     (cx >= FULL[2] / 2.) as u8 | ((cy >= FULL[3] / 2.) as u8) << 1
 }
@@ -202,6 +204,10 @@ pub enum Do {
     Close,
     /// The player's page opens and takes the playback over.
     Expand,
+    /// The window's corner and size are these now (a drag). `save`: the drag is over and
+    /// changed one of them, so the settings are written; a size passed through while the edge
+    /// is still held is not.
+    Place { corner: u8, size: u8, save: bool },
 }
 
 /// Whether the point is in the rectangle `[x, y, w, h]`.
@@ -214,20 +220,187 @@ pub fn close_zone(r: [f32; 4]) -> [f32; 4] {
     [r[0] + r[2] - CLOSE_ZONE, r[1], CLOSE_ZONE, CLOSE_ZONE]
 }
 
+/// The part of the window a point is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// The picture: a click opens the player, a drag moves the window.
+    Body,
+    /// The close button ([`close_zone`]); a drag from it moves the window like the picture.
+    Close,
+    /// An inner edge: a drag resizes the window.
+    Resize,
+    Outside,
+}
+
+/// Which of the window's inner edges (`[left or right, top or bottom]`) the point is on: a
+/// strip [`RESIZE_BAND`] wide along the two edges that face the middle of the screen, both
+/// where they meet. The outer edges are at the screen's margin, where nothing can grow.
+fn inner_edges(r: [f32; 4], corner: u8, x: f32, y: f32) -> [bool; 2] {
+    let corner = corner.min(3);
+    let h = if corner & 1 == 1 { x < r[0] + RESIZE_BAND } else { x >= r[0] + r[2] - RESIZE_BAND };
+    let v = if corner & 2 == 2 { y < r[1] + RESIZE_BAND } else { y >= r[1] + r[3] - RESIZE_BAND };
+    [h, v]
+}
+
+/// The part of the window `r`, resting in `corner`, under the point. The close button comes
+/// before the edges it lies on (it is what is drawn there; bottom left, where it is the inner
+/// corner itself, the two edges beside it still resize).
+pub fn zone(r: [f32; 4], corner: u8, x: f32, y: f32) -> Zone {
+    if !contains(r, x, y) {
+        Zone::Outside
+    } else if contains(close_zone(r), x, y) {
+        Zone::Close
+    } else if inner_edges(r, corner, x, y) != [false, false] {
+        Zone::Resize
+    } else {
+        Zone::Body
+    }
+}
+
+/// The size (an index into [`SIZES`]) whose width is nearest to `width`.
+pub fn size_for(width: f32) -> u8 {
+    let mut best = 0;
+    for (i, (w, _)) in SIZES.iter().enumerate() {
+        if (w - width).abs() < (SIZES[best].0 - width).abs() {
+            best = i;
+        }
+    }
+    best as u8
+}
+
+/// What the held pointer asks of the window as it moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pull {
+    /// The window is here now (it follows the pointer).
+    To([f32; 4]),
+    /// The window is this size now (the host eases it there, its outer corner in place).
+    Size(u8),
+}
+
+/// How a held pointer ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drop {
+    /// It never left its place: a click on this part.
+    Click(Zone),
+    /// The window was moved: it settles in this corner.
+    Moved(u8),
+    /// The window was resized to this size.
+    Sized(u8),
+}
+
+/// The pointer's button held on the window: from where, and what it has done since.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grab {
+    /// The part of the window the button went down on.
+    pub zone: Zone,
+    /// Where it went down.
+    start: (f32, f32),
+    /// From the window's top left corner to there (the window follows the pointer by it).
+    offset: (f32, f32),
+    /// The window's rectangle, corner and size at that time: a resize is measured from them,
+    /// and only a change from them is worth saving.
+    rest: [f32; 4],
+    pub corner: u8,
+    pub size: u8,
+    /// The inner edges held ([`inner_edges`]).
+    edges: [bool; 2],
+    /// The pointer went past [`CLICK_SLOP`]: a drag, also if it comes back.
+    pub moved: bool,
+    /// The size a resize has reached.
+    sized: u8,
+}
+
+impl Grab {
+    /// The button goes down at the point, on the window resting at `rect(corner, size)`; `None`
+    /// beside it.
+    pub fn press(corner: u8, size: u8, x: f32, y: f32) -> Option<Grab> {
+        let (corner, size) = (corner.min(3), size.min(SIZES.len() as u8 - 1));
+        let rest = rect(corner, size);
+        let zone = zone(rest, corner, x, y);
+        (zone != Zone::Outside).then(|| Grab {
+            zone,
+            start: (x, y),
+            offset: (x - rest[0], y - rest[1]),
+            rest,
+            corner,
+            size,
+            edges: inner_edges(rest, corner, x, y),
+            moved: false,
+            sized: size,
+        })
+    }
+
+    /// The pointer is at the point now. Nothing until it has left [`CLICK_SLOP`]; then the
+    /// picture (or the close button) takes the window along, kept whole on the screen, and an
+    /// inner edge sets the size: the width the window would have with that edge under the
+    /// pointer (the height through 16:9; the larger of the two at the inner corner), as the
+    /// nearest of the three sizes.
+    pub fn drag(&mut self, x: f32, y: f32) -> Option<Pull> {
+        let (dx, dy) = (x - self.start.0, y - self.start.1);
+        if !self.moved && dx.hypot(dy) <= CLICK_SLOP {
+            return None;
+        }
+        self.moved = true;
+        let [_, _, w, h] = self.rest;
+        if self.zone != Zone::Resize {
+            let nx = (x - self.offset.0).clamp(0., FULL[2] - w);
+            let ny = (y - self.offset.1).clamp(0., FULL[3] - h);
+            return Some(Pull::To([nx, ny, w, h]));
+        }
+        // Toward the middle of the screen grows it.
+        let grow_x = if self.corner & 1 == 1 { -dx } else { dx };
+        let grow_y = if self.corner & 2 == 2 { -dy } else { dy };
+        let by_x = if self.edges[0] { w + grow_x } else { 0. };
+        let by_y = if self.edges[1] { (h + grow_y) * 16. / 9. } else { 0. };
+        self.sized = size_for(by_x.max(by_y));
+        Some(Pull::Size(self.sized))
+    }
+
+    /// The button is let go, the window being at `now`.
+    pub fn release(&self, now: [f32; 4]) -> Drop {
+        if !self.moved {
+            Drop::Click(self.zone)
+        } else if self.zone == Zone::Resize {
+            Drop::Sized(self.sized)
+        } else {
+            Drop::Moved(nearest_corner(now[0] + now[2] / 2., now[1] + now[3] / 2.))
+        }
+    }
+}
+
+/// The held pointer's end, by its release or without one (a key, the pointer timing out, a new
+/// press: the window is never left where a drag had it). A moved window settles in the nearest
+/// corner and a resized one keeps its size; `corner` and `size` follow. The part clicked, when
+/// it was a click after all.
+fn let_go(m: &mut Mini, corner: &mut u8, size: &mut u8, out: &mut Vec<Do>) -> Option<Zone> {
+    let g = m.grab.take()?;
+    match g.release(m.now) {
+        Drop::Click(zone) => return Some(zone),
+        Drop::Moved(c) => *corner = c,
+        Drop::Sized(s) => *size = s,
+    }
+    out.push(Do::Place { corner: *corner, size: *size, save: (*corner, *size) != (g.corner, g.size) });
+    m.hover = contains(rect(*corner, *size), m.pointer.0, m.pointer.1);
+    None
+}
+
 /// Takes the mini player's keys and pointer events out of one pass's `inputs`, before the page
-/// sees them, and returns what they ask for. `at`: where the window rests ([`rect`]);
-/// `surface_up`: a menu or panel is open over the page; `black`: the page was dimmed to black
+/// sees them, and returns what they ask for. `corner`, `size`: where the window rests
+/// ([`rect`]); `surface_up`: a menu or panel is open over the page; `black`: the page was dimmed to black
 /// (the input that wakes it does nothing else, as with the idle blank).
 ///
 /// A press taken here takes its repeats and its release with it, also when the window is gone
 /// by then (the release of the BACK that closed it must not reach the page). The pointer over
 /// the window is the window's: a card under it is neither hovered nor clicked. A click on the
-/// window opens the player, one on its close button closes it.
-pub fn filter(m: &mut Mini, at: [f32; 4], surface_up: bool, black: bool, now: u32, inputs: &mut Vec<InputEvent<u32>>) -> Vec<Do> {
+/// window opens the player, one on its close button closes it; held and moved, the pointer
+/// takes the window to another corner, or by an inner edge to another size ([`Grab`]).
+pub fn filter(m: &mut Mini, corner: u8, size: u8, surface_up: bool, black: bool, now: u32, inputs: &mut Vec<InputEvent<u32>>) -> Vec<Do> {
     let mut out = Vec::new();
-    if !m.on && m.swallow_up.is_none() && m.press.is_none() {
+    if !m.on && m.swallow_up.is_none() && m.grab.is_none() {
         return out;
     }
+    // A drag in this pass changes them for the events after it.
+    let (mut corner, mut size) = (corner, size);
     // A close in this pass: the events after it are the page's again.
     let mut on = m.on;
     inputs.retain(|ev| {
@@ -246,22 +419,33 @@ pub fn filter(m: &mut Mini, at: [f32; 4], surface_up: bool, black: bool, now: u3
                 }
                 // The pointer's button let go (an OK release with no code).
                 if id == (Key::Ok, 0, 0) && edge == Edge::Up {
-                    let Some((px, py)) = m.press.take() else { return true };
-                    let (x, y) = m.pointer;
-                    if on && (x - px).hypot(y - py) <= CLICK_SLOP {
-                        if contains(close_zone(at), px, py) {
+                    if m.grab.is_none() {
+                        return true;
+                    }
+                    if !on {
+                        m.grab = None; // the window went while the button was held
+                        return false;
+                    }
+                    match let_go(m, &mut corner, &mut size, &mut out) {
+                        Some(Zone::Close) => {
                             out.push(Do::Close);
                             on = false;
-                        } else {
+                        }
+                        Some(_) => {
                             m.focused = false;
                             m.expanding = Some(now);
                             out.push(Do::Expand);
                         }
+                        None => {}
                     }
                     return false;
                 }
                 if !on {
                     return true;
+                }
+                // A key while the pointer holds the window: the drag ends where it is.
+                if down {
+                    let_go(m, &mut corner, &mut size, &mut out);
                 }
                 m.hover = false; // a key puts the pointer away
                 let held = m.expanding.is_some_and(|t| now.wrapping_sub(t) < EXPAND_HOLD_MS);
@@ -290,26 +474,42 @@ pub fn filter(m: &mut Mini, at: [f32; 4], surface_up: bool, black: bool, now: u3
             }
             InputKind::Pointer { x, y, .. } | InputKind::Drag { x, y, .. } if on => {
                 m.pointer = (x, y);
-                if m.press.is_none() {
-                    m.hover = !surface_up && contains(at, x, y);
+                match m.grab.as_mut() {
+                    // With the button down on the window the pointer stays the window's.
+                    Some(g) => {
+                        match g.drag(x, y) {
+                            Some(Pull::To(r)) => m.now = r,
+                            Some(Pull::Size(s)) if s != size => {
+                                size = s;
+                                out.push(Do::Place { corner, size, save: false });
+                            }
+                            _ => {}
+                        }
+                        m.touched_ms = now;
+                        true
+                    }
+                    None => {
+                        m.hover = !surface_up && contains(rect(corner, size), x, y);
+                        if m.hover {
+                            m.touched_ms = now;
+                        }
+                        m.hover
+                    }
                 }
-                if m.hover {
-                    m.touched_ms = now;
-                }
-                // With the button down on the window the pointer stays the window's.
-                m.hover || m.press.is_some()
             }
             InputKind::Click { x, y, .. } if on => {
                 m.pointer = (x, y);
+                // A button held before and never seen let go.
+                let_go(m, &mut corner, &mut size, &mut out);
                 if black {
                     m.swallow_up = Some((Key::Ok, 0, 0));
                     true
-                } else if !surface_up && contains(at, x, y) {
+                } else if !surface_up && contains(rect(corner, size), x, y) {
                     m.touched_ms = now;
                     if m.expanding.is_some_and(|t| now.wrapping_sub(t) < EXPAND_HOLD_MS) {
                         m.swallow_up = Some((Key::Ok, 0, 0));
                     } else {
-                        m.press = Some((x, y));
+                        m.grab = Grab::press(corner, size, x, y);
                     }
                     true
                 } else {
@@ -317,6 +517,9 @@ pub fn filter(m: &mut Mini, at: [f32; 4], surface_up: bool, black: bool, now: u3
                 }
             }
             InputKind::PointerHidden => {
+                if on {
+                    let_go(m, &mut corner, &mut size, &mut out);
+                }
                 m.hover = false;
                 false
             }
@@ -346,7 +549,7 @@ pub fn tick(m: &mut Mini, now: u32, idle_ms: u32, black_after_ms: u32, dt_ms: f3
         }
         moving = true;
     }
-    let chrome = if m.focused || m.hover || m.press.is_some() { 1.0 } else { chrome_alpha(now, m.touched_ms) };
+    let chrome = if m.focused || m.hover || m.grab.is_some() { 1.0 } else { chrome_alpha(now, m.touched_ms) };
     if m.chrome != chrome {
         m.chrome = chrome;
         moving = true;
@@ -376,14 +579,22 @@ pub struct Mini {
     /// A press the mini player took (key, sym, code): its repeats and release go with it, also
     /// after the window has gone.
     pub swallow_up: Option<(Key, u32, u32)>,
-    /// Where the pointer's button went down on the window, until it is let go.
-    pub press: Option<(f32, f32)>,
+    /// The pointer's button held on the window, until it is let go.
+    pub grab: Option<Grab>,
     /// Where the pointer was last seen (a button release carries no position).
     pub pointer: (f32, f32),
     /// When the window was asked to open the player ([`EXPAND_HOLD_MS`]).
     pub expanding: Option<u32>,
     /// The opacity the window's frame is drawn at ([`tick`]).
     pub chrome: f32,
+}
+
+impl Mini {
+    /// The pointer is taking the window along: it is where the pointer has it, not easing
+    /// toward its corner.
+    pub fn carried(&self) -> bool {
+        self.grab.is_some_and(|g| g.moved && g.zone != Zone::Resize)
+    }
 }
 
 impl Default for Mini {
@@ -398,7 +609,7 @@ impl Default for Mini {
             scrim: 0.0,
             hinted: false,
             swallow_up: None,
-            press: None,
+            grab: None,
             pointer: (0., 0.),
             expanding: None,
             chrome: 0.0,
@@ -602,7 +813,7 @@ mod tests {
     /// One pass of the filter; what was left for the page (as kinds) and what was asked for.
     fn pass(m: &mut Mini, surface_up: bool, black: bool, now: u32, evs: Vec<InputEvent<u32>>) -> (usize, Vec<Do>) {
         let mut evs = evs;
-        let out = filter(m, AT, surface_up, black, now, &mut evs);
+        let out = filter(m, 3, 1, surface_up, black, now, &mut evs);
         (evs.len(), out)
     }
 
@@ -690,17 +901,17 @@ mod tests {
         assert_eq!(pass(&mut m, false, false, 0, vec![pointer(1500., 900., t(0))]), (0, vec![]));
         assert!(m.hover);
         assert_eq!(pass(&mut m, false, false, 0, vec![click(1500., 900., t(0))]), (0, vec![]));
-        assert_eq!(m.press, Some((1500., 900.)));
+        assert_eq!(m.grab.map(|g| g.zone), Some(Zone::Body));
         // The release is an OK release with no code.
         assert_eq!(pass(&mut m, false, false, 50, vec![release(t(50))]), (0, vec![Do::Expand]));
-        assert!(m.press.is_none());
+        assert!(m.grab.is_none());
         // The close button: the top right corner.
         let mut m = up();
         let (x, y) = (AT[0] + AT[2] - 10., AT[1] + 10.);
         assert_eq!(pass(&mut m, false, false, 0, vec![pointer(x, y, t(0)), click(x, y, t(0)), release(t(0))]), (0, vec![Do::Close]));
-        // Let go far from the press: neither (and still not the page's).
+        // Let go far from the press: neither (and still not the page's); the window went along.
         let mut m = up();
-        assert_eq!(pass(&mut m, false, false, 0, vec![click(1500., 900., t(0)), crate::input::drag(1200., 500., t(0)), release(t(0))]), (0, vec![]));
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(1500., 900., t(0)), crate::input::drag(1200., 500., t(0)), release(t(0))]), (0, vec![Do::Place { corner: 1, size: 1, save: true }]));
         // Beside the window everything is the page's, the release too.
         let mut m = up();
         assert_eq!(pass(&mut m, false, false, 0, vec![pointer(300., 300., t(0)), click(300., 300., t(0)), release(t(0))]), (3, vec![]));
@@ -720,6 +931,179 @@ mod tests {
     }
 
     #[test]
+    fn every_corners_window_has_its_close_button_and_two_inner_edges() {
+        for size in 0..3u8 {
+            for corner in 0..4u8 {
+                let r = rect(corner, size);
+                let [x, y, w, h] = r;
+                let (mx, my) = (x + w / 2., y + h / 2.);
+                let why = format!("corner {corner} size {size}");
+                assert_eq!(zone(r, corner, mx, my), Zone::Body, "{why}");
+                assert_eq!(zone(r, corner, x + w - 5., y + 5.), Zone::Close, "{why}");
+                assert_eq!(zone(r, corner, x - 1., my), Zone::Outside, "{why}");
+                assert_eq!(zone(r, corner, mx, y + h), Zone::Outside, "{why}");
+                // The edges facing the middle of the screen resize; the outer ones are the picture.
+                let (left, right) = (zone(r, corner, x + 5., y + h * 0.6), zone(r, corner, x + w - 5., y + h * 0.6));
+                let (top, bottom) = (zone(r, corner, x + w * 0.4, y + 5.), zone(r, corner, x + w * 0.4, y + h - 5.));
+                let inner = |is: bool| if is { Zone::Resize } else { Zone::Body };
+                assert_eq!((left, right), (inner(corner & 1 == 1), inner(corner & 1 == 0)), "{why}");
+                assert_eq!((top, bottom), (inner(corner & 2 == 2), inner(corner & 2 == 0)), "{why}");
+                // Just inside the strip's width, and just past it.
+                let edge_x = if corner & 1 == 1 { x + RESIZE_BAND - 1. } else { x + w - RESIZE_BAND };
+                let past_x = if corner & 1 == 1 { x + RESIZE_BAND } else { x + w - RESIZE_BAND - 1. };
+                assert_eq!((zone(r, corner, edge_x, my), zone(r, corner, past_x, my)), (Zone::Resize, Zone::Body), "{why}");
+            }
+        }
+        // The inner corner resizes, except bottom left, where the close button is on it.
+        for (corner, (cx, cy)) in [(0u8, (1., 1.)), (1, (0., 1.)), (3, (0., 0.))] {
+            let [x, y, w, h] = rect(corner, 1);
+            assert_eq!(zone(rect(corner, 1), corner, x + (w - 6.) * cx + 3., y + (h - 6.) * cy + 3.), Zone::Resize, "corner {corner}");
+        }
+        let [x, y, w, _] = rect(2, 1);
+        assert_eq!(zone(rect(2, 1), 2, x + w - 3., y + 3.), Zone::Close);
+        assert_eq!(zone(rect(2, 1), 2, x + w - 3., y + CLOSE_ZONE + 3.), Zone::Resize);
+        assert_eq!(zone(rect(2, 1), 2, x + w - CLOSE_ZONE - 3., y + 3.), Zone::Resize);
+    }
+
+    #[test]
+    fn a_width_is_the_nearest_of_the_three_sizes() {
+        assert_eq!((size_for(0.), size_for(384.), size_for(431.)), (0, 0, 0));
+        assert_eq!((size_for(433.), size_for(480.), size_for(559.)), (1, 1, 1));
+        assert_eq!((size_for(561.), size_for(640.), size_for(5000.)), (2, 2, 2));
+    }
+
+    #[test]
+    fn the_pointer_held_within_24_px_is_a_click_and_past_it_a_drag_for_good() {
+        let mut g = Grab::press(3, 1, 1600., 900.).unwrap();
+        assert_eq!(g.drag(1600., 924.), None);
+        assert_eq!(g.drag(1584., 884.), None, "the distance, not each axis");
+        assert_eq!(g.zone, Zone::Body);
+        assert_eq!(g.release(AT), Drop::Click(Zone::Body));
+        assert!(g.drag(1600., 925.).is_some());
+        // Back where it began: still a drag.
+        assert_eq!(g.drag(1600., 900.), Some(Pull::To(AT)));
+        assert_eq!(g.release(AT), Drop::Moved(3));
+        assert!(Grab::press(3, 1, 300., 300.).is_none(), "beside the window");
+        // From the close button a click closes and a drag moves.
+        let mut g = Grab::press(3, 1, AT[0] + AT[2] - 10., AT[1] + 10.).unwrap();
+        assert_eq!(g.release(AT), Drop::Click(Zone::Close));
+        assert!(matches!(g.drag(1000., 500.), Some(Pull::To(_))));
+    }
+
+    #[test]
+    fn a_dragged_window_follows_the_pointer_and_stays_on_the_screen() {
+        let mut g = Grab::press(3, 1, 1600., 900.).unwrap();
+        // The point of the picture that was pressed stays under the pointer.
+        assert_eq!(g.drag(1000., 500.), Some(Pull::To([1000. - 208., 500. - 138., 480., 270.])));
+        assert_eq!(g.drag(-50., -50.), Some(Pull::To([0., 0., 480., 270.])));
+        assert_eq!(g.drag(5000., 5000.), Some(Pull::To([1440., 810., 480., 270.])));
+    }
+
+    #[test]
+    fn a_moved_window_settles_in_the_nearest_corner() {
+        use crate::input::{click, drag, release};
+        for (to, corner) in [((400., 300.), 0u8), ((1500., 300.), 1), ((400., 800.), 2), ((1200., 800.), 3)] {
+            let mut m = up();
+            assert_eq!(pass(&mut m, false, false, 0, vec![click(1600., 900., t(0))]), (0, vec![]));
+            assert_eq!(pass(&mut m, false, false, 10, vec![drag(to.0, to.1, t(10))]), (0, vec![]));
+            assert!(m.carried() && m.now != AT, "corner {corner}");
+            // Saved only when the corner is another one.
+            assert_eq!(pass(&mut m, false, false, 20, vec![release(t(20))]), (0, vec![Do::Place { corner, size: 1, save: corner != 3 }]));
+            assert!(m.grab.is_none() && !m.carried());
+        }
+        // The hover follows the window: the pointer is over its new place or not.
+        let mut m = up();
+        pass(&mut m, false, false, 0, vec![click(1600., 900., t(0)), drag(300., 200., t(0)), release(t(0))]);
+        assert!(m.hover);
+        let mut m = up();
+        pass(&mut m, false, false, 0, vec![click(1600., 900., t(0)), drag(900., 500., t(0)), release(t(0))]);
+        assert!(!m.hover);
+    }
+
+    #[test]
+    fn an_inner_edge_dragged_picks_one_of_the_three_sizes() {
+        use crate::input::{click, drag, release};
+        let place = |size, save| Do::Place { corner: 3, size, save };
+        // Bottom right, medium: the left edge. 48 px to the middle of the screen is nearer large.
+        let (x, y) = (AT[0] + 10., AT[1] + 150.);
+        let mut m = up();
+        // One pass, the size following each `Place` as the main loop's setting does.
+        let mut size = 1;
+        let mut step = |m: &mut Mini, evs: Vec<InputEvent<u32>>| {
+            let mut evs = evs;
+            let out = filter(m, 3, size, false, false, 0, &mut evs);
+            assert!(evs.is_empty());
+            for d in &out {
+                if let Do::Place { size: s, .. } = d {
+                    size = *s;
+                }
+            }
+            out
+        };
+        assert_eq!(step(&mut m, vec![click(x, y, t(0))]), vec![]);
+        assert_eq!(m.grab.map(|g| g.zone), Some(Zone::Resize));
+        assert_eq!(step(&mut m, vec![drag(x - 79., y, t(0))]), vec![]);
+        assert!(!m.carried() && m.now == AT, "the host eases a resize, the pointer does not carry it");
+        // Each size once as it is passed, not saved while the edge is held.
+        assert_eq!(step(&mut m, vec![drag(x - 81., y, t(0)), drag(x - 300., y, t(0))]), vec![place(2, false)]);
+        assert_eq!(step(&mut m, vec![drag(x + 47., y, t(0))]), vec![place(1, false)]);
+        assert_eq!(step(&mut m, vec![drag(x + 49., y, t(0))]), vec![place(0, false)]);
+        assert_eq!(step(&mut m, vec![release(t(0))]), vec![place(0, true)]);
+        // Back at the size it had: nothing to save. (The caller's size follows each `Place`.)
+        let mut m = up();
+        let mut evs = vec![click(x, y, t(0)), drag(x - 200., y, t(0)), drag(x - 30., y, t(0)), release(t(0))];
+        assert_eq!(filter(&mut m, 3, 1, false, false, 0, &mut evs), vec![place(2, false), place(1, false), place(1, false)]);
+        // The top edge: the height through 16:9 (27 px of height are 48 px of width).
+        let (x, y) = (AT[0] + 200., AT[1] + 10.);
+        let mut m = up();
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(x, y, t(0)), drag(x + 500., y - 44., t(0))]), (0, vec![]));
+        assert_eq!(pass(&mut m, false, false, 0, vec![drag(x + 500., y - 46., t(0))]), (0, vec![place(2, false)]));
+        // The inner corner: the larger of the two.
+        let (x, y) = (AT[0] + 10., AT[1] + 10.);
+        let mut m = up();
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(x, y, t(0)), drag(x + 200., y - 46., t(0))]), (0, vec![place(2, false)]));
+        // Top left, small: the right edge grows to the right.
+        let [x, y, w, _] = rect(0, 0);
+        let mut m = Mini { on: true, now: rect(0, 0), ..Default::default() };
+        let mut evs = vec![click(x + w - 5., y + 100., t(0)), drag(x + w + 60., y + 100., t(0)), release(t(0))];
+        assert_eq!(filter(&mut m, 0, 0, false, false, 0, &mut evs), vec![Do::Place { corner: 0, size: 1, save: false }, Do::Place { corner: 0, size: 1, save: true }]);
+        assert!(evs.is_empty());
+    }
+
+    #[test]
+    fn a_drag_that_is_never_let_go_still_ends() {
+        use crate::input::{click, drag, release};
+        let held = || {
+            let mut m = up();
+            pass(&mut m, false, false, 0, vec![click(1600., 900., t(0)), drag(400., 300., t(0))]);
+            assert!(m.carried());
+            m
+        };
+        // A key: the window settles, and the key is the page's.
+        let mut m = held();
+        assert_eq!(pass(&mut m, false, false, 0, vec![k(81 | ARROW, 0, 1)]), (1, vec![Do::Place { corner: 0, size: 1, save: true }]));
+        assert!(m.grab.is_none() && !m.hover);
+        // The pointer timing out.
+        let mut m = held();
+        let hidden = InputEvent { at: t(0), source: plx_machine::machine::Source::Sdl, kind: InputKind::PointerHidden };
+        assert_eq!(pass(&mut m, false, false, 0, vec![hidden]), (1, vec![Do::Place { corner: 0, size: 1, save: true }]));
+        assert!(m.grab.is_none() && !m.hover);
+        // A new press beside the window: that click and its release are the page's.
+        let mut m = held();
+        assert_eq!(pass(&mut m, false, false, 0, vec![click(900., 500., t(0)), release(t(0))]), (2, vec![Do::Place { corner: 0, size: 1, save: true }]));
+        // The window went meanwhile (its video ended): the release goes with the press.
+        let mut m = held();
+        m.on = false;
+        assert_eq!(pass(&mut m, false, false, 0, vec![release(t(0))]), (0, vec![]));
+        assert!(m.grab.is_none());
+        // A press that never moved and was never let go opens nothing later.
+        let mut m = up();
+        pass(&mut m, false, false, 0, vec![click(1600., 900., t(0))]);
+        assert_eq!(pass(&mut m, false, false, 0, vec![k(81 | ARROW, 0, 1)]), (1, vec![]));
+        assert!(m.grab.is_none());
+    }
+
+    #[test]
     fn the_input_that_wakes_a_black_page_does_nothing_else() {
         let mut m = up();
         m.focused = true;
@@ -727,7 +1111,7 @@ mod tests {
         assert!(m.focused);
         assert_eq!(pass(&mut m, false, true, 0, vec![k(0, 261, 1), k(0, 261, 0)]), (0, vec![]));
         assert_eq!(pass(&mut m, false, true, 0, vec![crate::input::click(300., 300., t(0)), crate::input::release(t(0))]), (0, vec![]));
-        assert!(m.swallow_up.is_none() && m.press.is_none());
+        assert!(m.swallow_up.is_none() && m.grab.is_none());
     }
 
     #[test]
